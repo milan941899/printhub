@@ -24,6 +24,20 @@ class Store:
             json.dump(self.data, f, indent=2, ensure_ascii=False)
         os.replace(tmp, self.path)
 
+    # --- NFC-Tags (welche Rolle hat schon einen beschriebenen Tag) -----------
+    def nfc_mark(self, spool_id, on=True):
+        with self.lock:
+            d = self.data.setdefault("nfc_tags", {})
+            if on:
+                d[str(spool_id)] = int(__import__("time").time())
+            else:
+                d.pop(str(spool_id), None)
+            self._save()
+
+    def nfc_ids(self):
+        with self.lock:
+            return {int(k) for k in (self.data.get("nfc_tags") or {})}
+
     # --- Slots -------------------------------------------------------------
     @staticmethod
     def _key(printer_id, slot):

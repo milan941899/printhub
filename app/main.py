@@ -733,6 +733,12 @@ def public_base(request):
     return base or str(request.base_url).rstrip("/")
 
 
+async def api_nfc_mark(request):
+    sid = int(request.path_params["sid"])
+    store.nfc_mark(sid, request.method == "POST")
+    return JSONResponse({"ok": True})
+
+
 async def api_labels(request):
     ids = [int(x) for x in request.query_params.get("spools", "").split(",") if x.strip().isdigit()]
     try:
@@ -2270,6 +2276,7 @@ async def api_lager(request):
     await run_in_threadpool(_forecast)                # Prognose vorab laden (DB/Spoolman nicht im Event-Loop)
     mins = store.data.get("min_stock", {})
     in_slot = _slot_names()
+    nfc_ids = store.nfc_ids()
     by_fil, arch_fil = {}, {}
     for sp in inv["spools"]:
         fid = (sp.get("filament") or {}).get("id")
@@ -2281,7 +2288,7 @@ async def api_lager(request):
             "location": in_slot.get(sp["id"]) or sp.get("location") or "", "in_printer": sp["id"] in in_slot,
             "last_used": sp.get("last_used"), "price": sp.get("price"),
             "spool_weight": sp.get("spool_weight"), "empty": spoolman.empty_weight(sp),
-            "comment": sp.get("comment") or "", "lot": sp.get("lot_nr") or "",
+            "comment": sp.get("comment") or "", "lot": sp.get("lot_nr") or "", "nfc": sp["id"] in nfc_ids,
             "dry": _dry_info(sp, (sp.get("filament") or {}).get("material")),
         })
     fils = []
@@ -5000,6 +5007,7 @@ app = Starlette(
         Route("/etiketten", labels_page),
         Route("/api/qr.svg", api_qr),
         Route("/api/labels", api_labels),
+        Route("/api/nfc/{sid:int}", api_nfc_mark, methods=["POST", "DELETE"]),
         Route("/api/progress", api_progress),
         Route("/manifest.webmanifest", manifest),
         Route("/sw.js", service_worker),

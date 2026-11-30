@@ -37,6 +37,7 @@
         <button class="f-series" onclick="this.closest('details').open=false;openMulti()">🎨 Serie: mehrere Farben einer Sorte</button>
         <button class="f-stack" onclick="this.closest('details').open=false;openStack()">📚 Stapel: gemischte Rollen</button>
         <button class="shopfeat" onclick="this.closest('details').open=false;openShop()">🛒 Einkaufsliste</button>
+        <button onclick="this.closest('details').open=false;nfcSeriesMissing()">📶 NFC-Serie: alle Rollen ohne Tag</button>
         <button class="nfcread" style="display:none" onclick="this.closest('details').open=false;nfcRead()">📡 NFC-Tag lesen</button>
         <button class="f-names" onclick="this.closest('details').open=false;openNames()">Aa Namen vereinheitlichen</button>
         <button onclick="this.closest('details').open=false;fsel.clear();bulkMode=!bulkMode;render()">☑ Sorten auswählen (gemeinsam bearbeiten)</button>
@@ -77,6 +78,7 @@
   <div class="selbar" id="selbar">
     <span id="selcount"></span>
     <button id="lblbtn" onclick="printLabels()">🏷 Etiketten drucken</button>
+    <button onclick="nfcSeries([...sel])">📶 NFC-Tags</button>
     <button id="archbtn" class="f-archive" onclick="archiveSel()">📦 Archivieren</button>
     <button id="restbtn" onclick="restoreSel()" style="display:none">↩ Zurückholen</button>
     <button class="danger" onclick="delSpools([...sel])">✕ Löschen</button>
@@ -189,6 +191,17 @@
       <button type="button" class="small-btn" onclick="nfcCopy('n-url')">📋 Link kopieren</button>
     </details>
     <div class="mact"><button type="button" onclick="closeM()">Schließen</button></div>
+  </div>
+</div>
+
+<!-- Dialog: NFC-Serie -->
+<div class="modal" id="m-nfcs">
+  <div class="mbox card">
+    <h2>📶 NFC-Tags beschreiben <span class="muted small" id="ns-prog"></span></h2>
+    <div id="ns-body"></div>
+    <label class="chk"><input type="checkbox" id="ns-urlfirst" onchange="try{localStorage.setItem('ph-nfc-urlfirst',this.checked?'1':'')}catch{}">
+      Link zuerst – das Handy öffnet die Rolle in PrintHub beim Dranhalten <span class="muted">(empfohlen; OpenSpool-Geräte lesen den Tag dann evtl. nicht)</span></label>
+    <div class="mact"><button type="button" onclick="nfcsEnd()">Beenden</button></div>
   </div>
 </div>
 
@@ -728,7 +741,7 @@ function spoolRow(f, s) {
       ${s.dry ? `<button class="small-btn" title="Gerade getrocknet (z. B. im SH02) – Zähler zurücksetzen" onclick="dried(${s.id})">🔥</button>` : ""}
       <button class="small-btn" title="Wiegen: Bruttogewicht eingeben" onclick="openWeigh(${s.id})">⚖</button>
       <button class="small-btn" title="Rolle bearbeiten" onclick="openSpool(${s.id})">✎</button>
-      <button class="small-btn" title="NFC-Tag beschreiben / Link" onclick="openNfc(${s.id})">📡</button>
+      <button class="small-btn" title="${s.nfc ? "Hat schon einen NFC-Tag – neu beschreiben / Link" : "NFC-Tag beschreiben / Link"}" onclick="openNfc(${s.id})">📡${s.nfc ? "✓" : ""}</button>
       <a class="small-btn" title="In Spoolman öffnen" target="_blank" href="${D.spoolman_url}/spool/show/${s.id}">↗</a>
       <button class="small-btn" title="Leer – archivieren (bleibt in Spoolman für die Statistik)" onclick="archive(${s.id})">📦</button>
       <button class="small-btn danger" title="Endgültig löschen (z. B. Fehleingabe)" onclick="delSpools([${s.id}])">✕</button>
@@ -788,10 +801,8 @@ async function delSpools(ids) {
 }
 // ---------- NFC (OpenSpool + Link) ----------
 let NFC = null;
-async function openNfc(id) {
-  const s = _spool(id), f = _fil(id);
-  const d = await (await fetch("/api/labels?spools=" + id)).json();
-  const url = d.labels[0]?.url || `${location.origin}/assign?spool=${id}`;
+function nfcJson(id) {
+  const f = _fil(id);
   const os = {protocol: "openspool", version: "1.0", brand: f.vendor || "Generic", type: f.material || "PLA",
     color_hex: (f.color || "#FFFFFF").replace("#", "").toUpperCase().slice(0, 6), spool_id: String(id)};
   const et = +f.extruder_temp, bt = +f.bed_temp;
@@ -799,9 +810,23 @@ async function openNfc(id) {
   if (bt) { os.bed_min_temp = String(bt); os.bed_max_temp = String(bt); }
   const sub = (f.name || "").replace(new RegExp("\\b" + (f.material || "").replace(/[+]/g, "\\+") + "\\b", "i"), "").trim();
   if (sub) os.subtype = sub.slice(0, 24);
-  NFC = {id, url, json: JSON.stringify(os)};
+  return JSON.stringify(os);
+}
+function nfcRecords(json, url, urlFirst) {
+  const recs = [{recordType: "mime", mediaType: "application/json", data: new TextEncoder().encode(json)}, {recordType: "url", data: url}];
+  return urlFirst ? recs.reverse() : recs;
+}
+const nfcNoSupport = () => `<div class="wres small" style="margin:8px 0">Dieser Browser kann keine NFC-Tags beschreiben.
+  Geht nur am Android-Handy in Chrome (evtl. auch Vivaldi). Weil PrintHub über <b>http</b> läuft, einmalig
+  <code>chrome://flags</code> (bzw. <code>vivaldi://flags</code>) öffnen → „<b>Insecure origins treated as secure</b>“ →
+  <code>${esc(location.origin)}</code> eintragen → <b>Enabled</b> → Browser neu starten.</div>`;
+async function openNfc(id) {
+  const f = _fil(id);
+  const d = await (await fetch("/api/labels?spools=" + id)).json();
+  const url = d.labels[0]?.url || `${location.origin}/assign?spool=${id}`;
+  NFC = {id, url, json: nfcJson(id)};
   $("n-title").textContent = `NFC-Tag – Rolle #${id} ${f.vendor} ${f.name}`;
-  try { $("n-urlfirst").checked = localStorage.getItem("ph-nfc-urlfirst") === "1"; } catch {}
+  try { $("n-urlfirst").checked = (localStorage.getItem("ph-nfc-urlfirst") ?? "1") === "1"; } catch {}
   nfcFill();
   $("m-nfc").classList.add("open");
 }
@@ -815,19 +840,74 @@ function nfcFill() {
   $("n-direct").innerHTML = "NDEFReader" in window
     ? `<button type="button" class="primary" style="margin:8px 0" onclick="nfcWrite(this)">📡 Jetzt auf Tag schreiben</button>
        <div class="muted small" id="n-st"></div>`
-    : `<div class="wres small" style="margin:8px 0">Direkt aus PrintHub schreiben geht nur in Chrome auf Android über <b>https</b>
-       (z. B. Tailscale). Hier bitte mit „NFC Tools“ (unten).</div>`;
+    : nfcNoSupport() + `<div class="muted small">Oder mit „NFC Tools“ (unten).</div>`;
   $("n-manual").open = !("NDEFReader" in window);
 }
 async function nfcWrite(b) {
   b.disabled = true; $("n-st").textContent = "Tag jetzt ans Handy halten …";
   try {
-    const recs = [{recordType: "mime", mediaType: "application/json", data: new TextEncoder().encode(NFC.json)}, {recordType: "url", data: NFC.url}];
-    await new NDEFReader().write({records: $("n-urlfirst").checked ? recs.reverse() : recs});
+    await new NDEFReader().write({records: nfcRecords(NFC.json, NFC.url, $("n-urlfirst").checked)});
     $("n-st").textContent = ""; PH.toast(`Tag für Rolle #${NFC.id} geschrieben ✓`);
+    fetch(`/api/nfc/${NFC.id}`, {method: "POST"}).then(() => load());
   } catch (e) { $("n-st").textContent = "Fehlgeschlagen: " + (e.message || e); }
   finally { b.disabled = false; }
 }
+// --- Serie: viele Rollen nacheinander ---
+let NS = null;
+function nfcSeriesMissing() {
+  const ids = [];
+  sortFils([...D.filaments]).forEach(f => f.spools.forEach(s => { if (!s.nfc) ids.push(s.id); }));
+  if (!ids.length) return PH.toast("Alle Rollen haben schon einen Tag ✓");
+  nfcSeries(ids);
+}
+async function nfcSeries(ids) {
+  if (!ids.length) return;
+  let urls = {};
+  try { const d = await (await fetch("/api/labels?spools=" + ids.join(","))).json(); (d.labels || []).forEach(l => urls[l.id] = l.url); } catch {}
+  NS = {ids, i: 0, urls, ok: 0, busy: false};
+  try { $("ns-urlfirst").checked = (localStorage.getItem("ph-nfc-urlfirst") ?? "1") === "1"; } catch { $("ns-urlfirst").checked = true; }
+  nfcsShow();
+  $("m-nfcs").classList.add("open");
+}
+function nfcsShow() {
+  const n = NS.ids.length;
+  if (NS.i >= n) {
+    $("ns-prog").textContent = "";
+    $("ns-body").innerHTML = `<div style="text-align:center;padding:18px 0"><div style="font-size:40px">✅</div>
+      <b>${NS.ok} von ${n} Tags geschrieben</b><div class="muted small">Zum Testen: Handy entsperren und an einen Tag halten.</div></div>`;
+    return;
+  }
+  const id = NS.ids[NS.i], s = _spool(id), f = _fil(id);
+  $("ns-prog").textContent = `${NS.i + 1} / ${n}`;
+  const sup = "NDEFReader" in window;
+  $("ns-body").innerHTML = `<div style="display:flex;gap:14px;align-items:center;margin:10px 0">
+      <span style="width:46px;height:46px;border-radius:50%;flex:none;background:${esc(f?.color || "#888")};border:2px solid var(--line,#ccc)"></span>
+      <div><div style="font-size:20px;font-weight:700">#${id} · ${esc(f?.vendor || "")} ${esc(f?.name || "")}</div>
+      <div class="muted small">${esc(f?.material || "")} · ${s?.remaining != null ? Math.round(s.remaining) + " g" : ""} · ${esc(s?.location || "")}${s?.nfc ? " · hat schon einen Tag" : ""}</div></div></div>
+    ${sup ? `<button type="button" class="primary" id="ns-go" style="width:100%;font-size:18px;padding:14px" onclick="nfcsWrite()">📡 Schreiben – dann Tag ans Handy halten</button>
+      <div class="small" id="ns-st" style="min-height:20px;margin-top:6px"></div>` : nfcNoSupport()}
+    <div style="display:flex;gap:8px;margin-top:6px">
+      <button type="button" class="small-btn" onclick="NS.i=Math.max(0,NS.i-1);nfcsShow()" ${NS.i ? "" : "disabled"}>← Zurück</button>
+      <button type="button" class="small-btn" onclick="NS.i++;nfcsShow()">Überspringen →</button></div>`;
+}
+async function nfcsWrite() {
+  if (NS.busy) return;
+  const id = NS.ids[NS.i], url = NS.urls[id] || `${location.origin}/assign?spool=${id}`;
+  NS.busy = true; $("ns-go").disabled = true; $("ns-st").textContent = "Tag jetzt ans Handy halten …";
+  try {
+    await new NDEFReader().write({records: nfcRecords(nfcJson(id), url, $("ns-urlfirst").checked)});
+    try { navigator.vibrate && navigator.vibrate(120); } catch {}
+    fetch(`/api/nfc/${id}`, {method: "POST"});
+    const s = _spool(id); if (s) s.nfc = true;
+    NS.ok++; NS.i++;
+    PH.toast(`#${id} geschrieben ✓ – Tag auf diese Rolle kleben`);
+    nfcsShow();
+  } catch (e) {
+    $("ns-st").textContent = "Fehlgeschlagen: " + (e.message || e) + " – nochmal versuchen";
+    $("ns-go").disabled = false;
+  } finally { NS.busy = false; }
+}
+function nfcsEnd() { closeM(); if (NS && NS.ok) load(); NS = null; }
 function nfcCopy(id) {
   const el = $(id); el.select(); el.setSelectionRange(0, 9999);
   let ok = false; try { ok = document.execCommand("copy"); } catch {}
