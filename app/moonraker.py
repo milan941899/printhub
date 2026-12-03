@@ -172,6 +172,10 @@ class MoonrakerPrinter(BasePrinter):
         cur = f"T{(th or 'extruder').replace('extruder', '') or '0'}" if th else None
         heads = self.store.data.setdefault("heads", {}).setdefault(self.id, {})
         try:
+            self._flush_filament_cfg(state)
+        except Exception as e:
+            log.debug("[%s] Filament nachholen: %s", self.id, e)
+        try:
             self._track_measure(st, state, cur)
         except Exception as e:
             log.debug("[%s] Verbrauch messen: %s", self.id, e)
@@ -550,15 +554,70 @@ class MoonrakerPrinter(BasePrinter):
                         "printer_spool": at("filament_spool_id", i) or 0})
         return out
 
+    U1_TYPES = ("PETG", "PLA", "ABS", "ASA", "TPU", "PVA", "PC", "PA", "PET", "HIPS", "PP")
+
     def set_slot_filament(self, key, spool):
-        """Spoolman-Spule am Kopf hinterlegen (Makro SET_SPOOL_ID; 0 = keine). Material/Farbe kommen vom RFID-Chip."""
+        """Spoolman-Spule am Kopf hinterlegen (SET_SPOOL_ID; 0 = keine) und – bei Rollen ohne Snapmaker-Chip –
+        Hersteller/Material/Farbe an den Kopf schreiben, damit OrcaSlicer beim Filament-Sync das passende
+        eigenständige Profil findet (Hersteller + Typ wie in Spoolman)."""
         n = int(key[1:])
         sid = int((spool or {}).get("id") or 0)
         r = self.s.post(self.base + "/printer/gcode/script", params={"script": f"SET_SPOOL_ID CHANNEL={n} SPOOL_ID={sid}"},
                         headers=self.headers, timeout=10)
         r.raise_for_status()
         log.info("[%s] Kopf %s: Spoolman-Spule %s am Drucker hinterlegt", self.id, key, sid or "–")
+        if spool:
+            self._push_filament_cfg(n, spool)
         return True
+
+    def _filament_cfg_cmd(self, n, spool):
+        mat = (spool.get("material") or "").upper().replace("-", " ").replace("+", " ").split()
+        base = next((t for t in self.U1_TYPES if mat and mat[0].startswith(t) and (mat[0] == t or t in ("PETG",))), None) \
+            or next((t for t in self.U1_TYPES if mat and mat[0] == t), None)
+        if not base:
+            raise ValueError(f"Material '{spool.get('material')}' kennt der U1 nicht – Material/Farbe nicht gesetzt")
+        vendor = re.sub(r"[^A-Za-z0-9_.+-]", "_", (spool.get("vendor") or "Generic").strip()) or "Generic"
+        rgba = (spool.get("color") or "#FFFFFF").lstrip("#")[:6].upper().ljust(6, "F") + "FF"
+        return (f"SET_PRINT_FILAMENT_CONFIG CONFIG_EXTRUDER={n} VENDOR={vendor} FILAMENT_TYPE={base} "
+                f"FILAMENT_SUBTYPE=NONE FILAMENT_COLOR_RGBA={rgba}")
+
+    def _push_filament_cfg(self, n, spool):
+        """Material/Farbe an Kopf n. Snapmaker-Rollen mit Chip bleiben unangetastet; während eines Drucks
+        oder wenn der U1 aus ist, wird es nachgeholt."""
+        sl = next((x for x in self.slots() if x["key"] == f"T{n}"), {})
+        if sl.get("rfid"):
+            log.info("[%s] Kopf T%s: Rolle mit Chip – Material/Farbe bleiben wie vom Chip", self.id, n)
+            return
+        cmd = self._filament_cfg_cmd(n, spool)
+        pend = self.__dict__.setdefault("_cfg_pending", {})
+        with self.lock:
+            busy = ((self.status_data.get("print_stats") or {}).get("state") or "") in ("printing", "paused")
+        if busy:
+            pend[n] = cmd
+            log.info("[%s] Kopf T%s: Material/Farbe nach dem Druck setzen", self.id, n)
+            return
+        try:
+            r = self.s.post(self.base + "/printer/gcode/script", params={"script": cmd}, headers=self.headers, timeout=10)
+            r.raise_for_status()
+            pend.pop(n, None)
+            log.info("[%s] Kopf T%s am Drucker gesetzt: %s", self.id, n, cmd.split(" ", 2)[2])
+        except Exception:
+            pend[n] = cmd
+            raise
+
+    def _flush_filament_cfg(self, state):
+        pend = self.__dict__.get("_cfg_pending")
+        if not pend or state in ("printing", "paused"):
+            return
+        for n, cmd in list(pend.items()):
+            try:
+                r = self.s.post(self.base + "/printer/gcode/script", params={"script": cmd}, headers=self.headers, timeout=10)
+                r.raise_for_status()
+                pend.pop(n, None)
+                log.info("[%s] Kopf T%s nachgeholt: %s", self.id, n, cmd.split(" ", 2)[2])
+            except Exception as e:
+                log.debug("[%s] Kopf T%s nachholen: %s", self.id, n, e)
+                return
 
     def _remaining_s(self, ps, progress):
         """Restzeit in Sekunden (oder None) – Slicer-Schätzung, allmählich auf die Hochrechnung überblendet;
