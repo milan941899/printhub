@@ -399,7 +399,8 @@
       <div class="d muted small" style="margin:6px 0">Paxx-Firmware: Datei nach <code>printer_data/config/extended/klipper/</code> kopieren, sonst mit <code>[include printhub-startsperre.cfg]</code> in die printer.cfg holen. Danach Klipper neu starten.
         Notfall: <code>PRINTHUB_SPERRE AUS=1</code> in der Konsole schaltet die Sperre ab.</div>
       <pre id="nr-kl-cfg" class="nr-log" style="max-height:260px">–</pre>
-      <button type="button" class="small-btn" onclick="nrKlCopy()">📋 Kopieren</button></details>
+      <button type="button" class="small-btn" onclick="nrKlCopy()">📋 Kopieren</button>
+      <button type="button" class="small-btn" onclick="nrKlDownload()">⇩ Datei herunterladen</button></details>
   </section>
   <section class="card" data-nrt="strom">
     <div class="label">⚡ Automatisch ausschalten</div>
@@ -1268,8 +1269,18 @@ function nrKlipper() {
   if (NR.klipper_macro && $("nr-kl-cfg").textContent === "–") $("nr-kl-cfg").textContent = NR.klipper_macro;
 }
 async function nrKlCopy() {
-  try { await navigator.clipboard.writeText($("nr-kl-cfg").textContent); PH.toast("Makro kopiert ✓"); }
-  catch { PH.toast("Kopieren nicht möglich – Text markieren und kopieren", true); }
+  const txt = $("nr-kl-cfg").textContent;
+  try { await navigator.clipboard.writeText(txt); PH.toast("Makro kopiert ✓"); return; } catch {}
+  // ohne HTTPS gibt es navigator.clipboard nicht → über ein unsichtbares Textfeld kopieren
+  const ta = document.createElement("textarea"); ta.value = txt; ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select(); let ok = false;
+  try { ok = document.execCommand("copy"); } catch {}
+  ta.remove(); PH.toast(ok ? "Makro kopiert ✓" : "Kopieren nicht möglich – nimm „⇩ Datei herunterladen“", !ok);
+}
+function nrKlDownload() {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([$("nr-kl-cfg").textContent], {type: "text/plain"}));
+  a.download = "printhub-startsperre.cfg"; document.body.appendChild(a); a.click(); a.remove();
 }
 function fillNR() {
   const c = NR.config;
