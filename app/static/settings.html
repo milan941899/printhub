@@ -1715,7 +1715,7 @@ async function pcLoad() {
   const d = await (await fetch("/api/printer-config")).json();
   if (d.error) return PH.toast(d.error, true);
   const run = new Map((d.running || []).map(r => [r.id, r])), mis = new Map((d.missing || []).map(m => [m.id, m]));
-  PC = d.printers.map(p => ({plate_pose: false, chamber_auto: false, ...p, _old_id: p.id, _st: run.has(p.id) ? (run.get(p.id).online ? "on" : "off") : (mis.get(p.id) || {}).error || "nicht geladen"}));
+  PC = d.printers.map(p => ({plate_pose: false, chamber_auto: p.type !== "bambu", ...p, _old_id: p.id, _st: run.has(p.id) ? (run.get(p.id).online ? "on" : "off") : (mis.get(p.id) || {}).error || "nicht geladen"}));
   pcDraw();
 }
 const pcf = (i, k, label, desc, attrs = "", type = "text") => `<div class="row"><div><div class="t">${label}</div>${desc ? `<div class="d">${desc}</div>` : ""}</div>

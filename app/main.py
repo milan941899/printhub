@@ -149,7 +149,7 @@ for pc in cfg.get("printers", []):
         p.history = history
         p.media_dir = MEDIA_DIR
         p.auto_assign = pc.get("auto_assign", True)
-        p.chamber_auto = bool(pc.get("chamber_auto", False))
+        p.chamber_auto = bool(pc.get("chamber_auto", pc.get("type") != "bambu"))   # Standard: Automatik an
         p.chamber_cfg = {k: int(pc.get("chamber_" + k) or v) for k, v in CHAMBER_DEF.items()}
         p.plate_pose_cfg = {"on": bool(pc.get("plate_pose")), "x": pc.get("plate_x", 135), "y": pc.get("plate_y", 10),
                             "z": pc.get("plate_z", 30)}
