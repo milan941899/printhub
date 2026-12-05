@@ -23,6 +23,35 @@ RE_MM = re.compile(r";\s*filament used \[mm\]\s*=\s*([0-9.,\s]+)")
 G_PER_MM_DEFAULT = 0.0024053 * 1.25      # 1,75 mm Filament, Dichte 1,25 g/cm³ (falls der Slicer keine mm angibt)
 
 
+# Snapmaker U1: machine_state_manager.action_code → Arbeitsschritt (Icon, Text, kurz)
+U1_ACTIONS = {
+    1: ("🏠", "Referenzfahrt", "Homing"), 2: ("🔍", "Platte wird geprüft", "Platte"), 3: ("🔥", "Druckraum heizt vor", "Heizt"),
+    128: ("⚡", "Fortsetzen nach Stromausfall", "Fortsetzen"), 130: ("▶", "Druck wird fortgesetzt", "Fortsetzen"),
+    131: ("🧵", "Filament wird nachgefüllt", "Nachfüllen"), 132: ("🔄", "Köpfe werden geprüft", "Köpfe"),
+    133: ("🧵", "Filament wird eingezogen", "Filament"), 134: ("💧", "Düse wird vorextrudiert", "Vorextrudieren"),
+    135: ("⏏", "Filament wird entladen", "Entladen"), 136: ("🔍", "Bett wird abgetastet", "Bett"),
+    192: ("🧽", "Düse 1 reinigen", "Reinigen"), 193: ("🧽", "Düse 2 reinigen", "Reinigen"),
+    194: ("🧽", "Düse 3 reinigen", "Reinigen"), 195: ("🧽", "Düse 4 reinigen", "Reinigen"),
+    196: ("📏", "Versatz Kopf 1 messen", "Kalibrieren"), 197: ("📏", "Versatz Kopf 2 messen", "Kalibrieren"),
+    198: ("📏", "Versatz Kopf 3 messen", "Kalibrieren"), 199: ("📏", "Versatz Kopf 4 messen", "Kalibrieren"),
+    200: ("🧽", "Düse wird gereinigt", "Reinigt"), 201: ("❄", "Düse kühlt ab", "Abkühlen"),
+    256: ("📐", "Bett wird vermessen", "Bett-Mesh"), 257: ("🔥", "Bett heizt vor", "Heizt"), 258: ("📐", "Bett-Vorscan", "Bett-Mesh"),
+    320: ("💧", "Flusskalibrierung Kopf 1", "Fluss"), 321: ("💧", "Flusskalibrierung Kopf 2", "Fluss"),
+    322: ("💧", "Flusskalibrierung Kopf 3", "Fluss"), 323: ("💧", "Flusskalibrierung Kopf 4", "Fluss"),
+    384: ("〰", "Vibrationsausgleich", "Vibration"),
+    576: ("🧵", "Filament wird geladen", "Laden"), 640: ("⏏", "Filament wird entladen", "Entladen"),
+    -1: ("🔥", "Bett heizt", "Heizt"), -4: ("🔥", "Düse heizt", "Heizt"), -5: ("🔄", "Kopfwechsel", "Kopfwechsel"),
+    -6: ("⚙️", "Vorbereitung", "Vorbereitung"),
+}
+
+
+def u1_stage_info(code):
+    if code in (None, 0):
+        return None
+    ic, txt, kurz = U1_ACTIONS.get(code, ("⚙️", f"Arbeitsschritt {code}", "Vorbereitung"))
+    return {"code": code, "icon": ic, "text": txt, "short": kurz, "pause": False}
+
+
 def _de1(v):
     return f"{v:.1f}".replace(".", ",")
 
@@ -149,7 +178,7 @@ class MoonrakerPrinter(BasePrinter):
         except Exception:
             return []
         want = ["print_task_config", "temperature_sensor cavity", "fan_generic exhaust_fan", "fan_generic circulation_fan",
-                "fan_generic cavity_fan", "purifier"]
+                "fan_generic cavity_fan", "purifier", "machine_state_manager"]
         for i in range(self.channels):
             want += [f"heater_fan e{i}_nozzle_fan", f"fan_generic e{i}_fan"]
         return [o for o in want if o in have]
@@ -171,6 +200,10 @@ class MoonrakerPrinter(BasePrinter):
         th = (st.get("toolhead") or {}).get("extruder")
         cur = f"T{(th or 'extruder').replace('extruder', '') or '0'}" if th else None
         heads = self.store.data.setdefault("heads", {}).setdefault(self.id, {})
+        try:
+            self._track_stage(st, state, self._stage_temps(st))
+        except Exception as e:
+            log.debug("[%s] Ablauf: %s", self.id, e)
         try:
             self._flush_filament_cfg(state)
         except Exception as e:
@@ -738,19 +771,97 @@ class MoonrakerPrinter(BasePrinter):
             "chamber_fans": chamber,
             "light": self.light_state(),
             "stage": self._stage(active, state, progress, temps, st) if active else None,
-            "stage_steps": [],
+            "stage_steps": self._steps_now(st, state, temps) if active else [],
         }
 
-    @staticmethod
-    def _stage(active, state, progress, temps, st):
-        """Klipper kennt keine Arbeitsschritte – „heizt“ aus den Temperaturen, sonst die Display-Meldung."""
+    def _stage_code(self, st, state, temps):
+        """Aktueller Arbeitsschritt: action_code des U1, sonst aus Temperaturen/Schicht abgeleitet (0 = druckt)."""
+        msm = st.get("machine_state_manager") or {}
+        try:
+            ac = int(msm.get("action_code") or 0)
+        except (TypeError, ValueError):
+            ac = 0
+        if ac:
+            return ac
+        layer = ((st.get("print_stats") or {}).get("info") or {}).get("current_layer")
+        if layer and int(layer) >= 1:
+            return 0
+        for t in temps:
+            if t.get("target") and t["actual"] < t["target"] - 5:
+                return -1 if t.get("label") == "Bett" else -4
+        return -6
+
+    def _stage_temps(self, st):
+        out = []
+        b = st.get("heater_bed") or {}
+        if b:
+            out.append({"label": "Bett", "actual": b.get("temperature", 0), "target": b.get("target", 0)})
+        cur = (st.get("toolhead") or {}).get("extruder")
+        e = st.get(cur) if cur else None
+        if e:
+            out.append({"label": "Düse", "actual": e.get("temperature", 0), "target": e.get("target", 0)})
+        return out
+
+    def _track_stage(self, st, state, temps):
+        """Ablauf mitschreiben wie beim Bambu (übersteht Neustarts über den Auftrag)."""
+        if state not in ACTIVE:
+            return
+        fn = (st.get("print_stats") or {}).get("filename") or ""
+        if state == "paused":
+            return
+        code = self._stage_code(st, state, temps)
+        if getattr(self, "stage_job", None) != fn:
+            job = self.store.get_job(self.id) or {}
+            saved = job.get("stages") if job.get("stage_key") == fn else None
+            self.stage_job, self.stage_log = fn, [list(x) for x in saved] if saved else []
+        log_ = self.stage_log
+        if log_ and log_[-1][0] == 0 and code not in (0,) and code < 0:
+            return                     # während des Drucks nicht wieder auf „heizt/Vorbereitung“ springen
+        if not log_ or log_[-1][0] != code:
+            log_.append([code, time.time()])
+            del log_[:-40]
+            job = self.store.get_job(self.id)
+            if job:
+                job["stages"], job["stage_key"] = [list(x) for x in log_], fn
+                self.store.set_job(self.id, job)
+
+    def _steps_now(self, st, state, temps):
+        try:
+            self._track_stage(st, state, temps)
+        except Exception as e:
+            log.debug("[%s] Ablauf: %s", self.id, e)
+        return self.stage_steps()
+
+    def stage_steps(self):
+        out, log_ = [], list(getattr(self, "stage_log", []) or [])
+        for i, (code, t0) in enumerate(log_):
+            t1 = log_[i + 1][1] if i + 1 < len(log_) else time.time()
+            info = u1_stage_info(code) or {"icon": "🖨", "text": "Druckt"}
+            if code == 0 and i + 1 < len(log_) and t1 - t0 < 20:
+                continue
+            if t1 - t0 < 2 and i + 1 < len(log_):
+                continue               # ganz kurze Zwischenschritte weglassen
+            out.append({"icon": info["icon"], "text": info["text"], "sec": int(t1 - t0), "now": i == len(log_) - 1})
+        return out
+
+    def history_stages(self, job):
+        log_ = job.get("stages") or []
+        out = []
+        for i, (code, t0) in enumerate(log_):
+            if code == 0:
+                continue
+            t1 = log_[i + 1][1] if i + 1 < len(log_) else time.time()
+            info = u1_stage_info(code)
+            if info and t1 - t0 >= 3:
+                out.append({"icon": info["icon"], "text": info["text"], "sec": int(t1 - t0)})
+        return out
+
+    def _stage(self, active, state, progress, temps, st):
         if state == "paused":
             return {"code": -2, "icon": "⏸", "text": "Pausiert", "short": "Pausiert", "pause": True}
-        if (progress or 0) < 0.01:
-            for t in temps:
-                if t["target"] and t["actual"] < t["target"] - 5:
-                    was = "Bett heizt" if t["label"] == "Bett" else "Düse heizt"
-                    return {"code": -1, "icon": "🔥", "text": was, "short": "Heizt", "pause": False}
+        info = u1_stage_info(self._stage_code(st, state, temps))
+        if info:
+            return info
         msg = ((st.get("display_status") or {}).get("message") or "").strip()
         if msg:
             return {"code": -3, "icon": "ℹ️", "text": msg[:60], "short": "", "pause": False}
