@@ -2051,13 +2051,31 @@ def _bb_printer_id(name):
     return None
 
 
+def _reprint_klipper(p, e, by):
+    """Klipper/U1: die G-Code-Datei liegt noch auf dem Drucker → wieder in dessen Warteschlange (Druckwächter startet)."""
+    fn = e.get("job") or ""
+    if not fn:
+        raise ValueError("Druck hat keinen Dateinamen")
+    if not p.online:
+        raise RuntimeError(f"{p.name} ist aus oder nicht erreichbar – erst einschalten, dann nochmal")
+    if not p.file_meta(fn):
+        raise LookupError(f"„{fn}“ liegt nicht mehr auf dem {p.name} – in Orca nochmal hochladen")
+    p.queue_add([fn])
+    _qlog(0, fn, f"nochmal gedruckt aus dem Verlauf ({by})")
+    log.info("Nochmal drucken: %s → Warteschlange %s (%s)", fn, p.name, by)
+    return f"„{fn}“ liegt wieder in der Warteschlange von {p.name} ✓ – der Druckwächter startet ihn"
+
+
 def _reprint(hid, by="PrintHub"):
     """Druck aus dem Verlauf nochmal: passendes Bambuddy-Archiv suchen → Warteschlange (manuell, Druckwächter startet)."""
-    if not bambuddy.enabled:
-        raise ValueError("Bambuddy ist nicht eingerichtet")
     e = history.get(hid)
     if not e:
         raise LookupError("Druck nicht gefunden")
+    kp = next((x for x in printers.values() if x.name == e.get("printer") and x.type == "moonraker"), None)
+    if kp:
+        return _reprint_klipper(kp, e, by)
+    if not bambuddy.enabled:
+        raise ValueError("Bambuddy ist nicht eingerichtet")
     want = _norm_name(e.get("job"))
     if not want:
         raise ValueError("Druck hat keinen Namen")
