@@ -37,7 +37,7 @@
         <button class="f-series" onclick="this.closest('details').open=false;openMulti()">🎨 Serie: mehrere Farben einer Sorte</button>
         <button class="f-stack" onclick="this.closest('details').open=false;openStack()">📚 Stapel: gemischte Rollen</button>
         <button class="shopfeat" onclick="this.closest('details').open=false;openShop()">🛒 Einkaufsliste</button>
-        <button onclick="this.closest('details').open=false;nfcSeriesMissing()">📶 NFC-Serie: alle Rollen ohne Tag</button>
+        <button onclick="this.closest('details').open=false;nfcPick()">📶 NFC-Serie: Rollen auswählen</button>
         <button class="nfcread" style="display:none" onclick="this.closest('details').open=false;nfcRead()">📡 NFC-Tag lesen</button>
         <button class="f-names" onclick="this.closest('details').open=false;openNames()">Aa Namen vereinheitlichen</button>
         <button onclick="this.closest('details').open=false;fsel.clear();bulkMode=!bulkMode;render()">☑ Sorten auswählen (gemeinsam bearbeiten)</button>
@@ -199,7 +199,7 @@
   <div class="mbox card">
     <h2>📶 NFC-Tags beschreiben <span class="muted small" id="ns-prog"></span></h2>
     <div id="ns-body"></div>
-    <label class="chk"><input type="checkbox" id="ns-urlfirst" checked>
+    <label class="chk" id="ns-urlrow"><input type="checkbox" id="ns-urlfirst" checked>
       Link zuerst – das Handy öffnet die Rolle in PrintHub beim Dranhalten <span class="muted">(empfohlen; OpenSpool-Geräte lesen den Tag dann evtl. nicht)</span></label>
     <div class="mact"><button type="button" onclick="nfcsEnd()">Beenden</button></div>
   </div>
@@ -853,11 +853,55 @@ async function nfcWrite(b) {
   finally { b.disabled = false; }
 }
 // --- Serie: viele Rollen nacheinander ---
-let NS = null;
-function nfcSeriesMissing() {
+let NS = null, NP = null;
+function nfcPick() {
+  // Auswahlliste vor der Serie: Rollen ohne Tag sind vorausgewählt
+  NS = null;
+  NP = {sel: new Set(), q: ""};
+  sortFils([...D.filaments]).forEach(f => f.spools.forEach(s => { if (!s.nfc) NP.sel.add(s.id); }));
+  $("ns-prog").textContent = "";
+  $("ns-urlrow").style.display = "none";
+  nfcPickDraw();
+  $("m-nfcs").classList.add("open");
+}
+function nfcPickDraw() {
+  const q = NP.q.trim().toLowerCase();
+  const fils = sortFils([...D.filaments]).filter(f => f.spools.length);
+  const rows = fils.map(f => {
+    const sp = f.spools.filter(s => !q || `${f.vendor} ${f.name} ${f.material} #${s.id} ${s.location || ""}`.toLowerCase().includes(q));
+    if (!sp.length) return "";
+    const all = sp.every(s => NP.sel.has(s.id)), some = sp.some(s => NP.sel.has(s.id));
+    return `<div style="margin:8px 0 2px;display:flex;align-items:center;gap:8px">
+        <input type="checkbox" ${all ? "checked" : ""} ${!all && some ? 'data-mixed="1"' : ""} onchange="nfcPickGroup([${sp.map(s => s.id)}],this.checked)">
+        <span style="width:16px;height:16px;border-radius:50%;flex:none;background:${esc(f.color || "#888")};border:1px solid var(--line,#ccc)"></span>
+        <b>${esc(f.vendor || "")} ${esc(f.name || "")}</b> <span class="muted small">${esc(f.material || "")} · ${sp.length}</span></div>` +
+      sp.map(s => `<label class="chk" style="margin-left:26px;display:flex;gap:8px;align-items:center">
+        <input type="checkbox" ${NP.sel.has(s.id) ? "checked" : ""} onchange="nfcPickOne(${s.id},this.checked)">
+        <span>#${s.id} · ${s.remaining != null ? Math.round(s.remaining) + " g" : ""} <span class="muted small">${esc(s.location || "")}</span>
+        ${s.nfc ? '<span class="muted small"> · 📡✓ hat Tag</span>' : ""}</span></label>`).join("");
+  }).join("");
+  $("ns-body").innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">
+      <button type="button" class="small-btn" onclick="nfcPickSet('all')">Alle</button>
+      <button type="button" class="small-btn" onclick="nfcPickSet('none')">Keine</button>
+      <button type="button" class="small-btn" onclick="nfcPickSet('missing')">Nur ohne Tag</button>
+      <input type="search" placeholder="Suchen: Hersteller, Farbe, #" value="${esc(NP.q)}" style="flex:1;min-width:140px"
+        oninput="NP.q=this.value;nfcPickDraw();const i=$('ns-body').querySelector('input[type=search]');i.focus();i.setSelectionRange(i.value.length,i.value.length)"></div>
+    <div style="max-height:50vh;overflow:auto;border:1px solid var(--line,#ddd);border-radius:10px;padding:4px 10px">${rows || '<div class="muted small" style="padding:10px">Nichts gefunden</div>'}</div>
+    <button type="button" class="primary" style="width:100%;margin-top:10px;font-size:17px;padding:12px" onclick="nfcPickStart()" ${NP.sel.size ? "" : "disabled"}>
+      ▶ Serie starten (${NP.sel.size})</button>`;
+  $("ns-body").querySelectorAll("input[data-mixed]").forEach(c => c.indeterminate = true);
+}
+function nfcPickOne(id, on) { on ? NP.sel.add(id) : NP.sel.delete(id); nfcPickDraw(); }
+function nfcPickGroup(ids, on) { ids.forEach(id => on ? NP.sel.add(id) : NP.sel.delete(id)); nfcPickDraw(); }
+function nfcPickSet(k) {
+  NP.sel.clear();
+  D.filaments.forEach(f => f.spools.forEach(s => { if (k === "all" || (k === "missing" && !s.nfc)) NP.sel.add(s.id); }));
+  nfcPickDraw();
+}
+function nfcPickStart() {
   const ids = [];
-  sortFils([...D.filaments]).forEach(f => f.spools.forEach(s => { if (!s.nfc) ids.push(s.id); }));
-  if (!ids.length) return PH.toast("Alle Rollen haben schon einen Tag ✓");
+  sortFils([...D.filaments]).forEach(f => f.spools.forEach(s => { if (NP.sel.has(s.id)) ids.push(s.id); }));
+  NP = null;
   nfcSeries(ids);
 }
 async function nfcSeries(ids) {
@@ -866,6 +910,7 @@ async function nfcSeries(ids) {
   try { const d = await (await fetch("/api/labels?spools=" + ids.join(","))).json(); (d.labels || []).forEach(l => urls[l.id] = l.url); } catch {}
   NS = {ids, i: 0, urls, ok: 0, busy: false};
   $("ns-urlfirst").checked = true;
+  $("ns-urlrow").style.display = "";
   nfcsShow();
   $("m-nfcs").classList.add("open");
 }
@@ -907,7 +952,7 @@ async function nfcsWrite() {
     $("ns-go").disabled = false;
   } finally { NS.busy = false; }
 }
-function nfcsEnd() { closeM(); if (NS && NS.ok) load(); NS = null; }
+function nfcsEnd() { closeM(); if (NS && NS.ok) load(); NS = null; NP = null; }
 function nfcCopy(id) {
   const el = $(id); el.select(); el.setSelectionRange(0, 9999);
   let ok = false; try { ok = document.execCommand("copy"); } catch {}

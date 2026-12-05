@@ -742,11 +742,43 @@ class BambuPrinter(BasePrinter):
                 if not sameish(sp.get("material"), sl.get("material")):
                     continue
                 fid = str(sp["filament_id"])
-                entry = {"idx": idx, "tmin": sl.get("tmin"), "tmax": sl.get("tmax")}
+                entry = {"idx": idx, "tmin": sl.get("tmin"), "tmax": sl.get("tmax"),
+                         "vendor": (sp.get("vendor") or "").strip().lower(), "base": self._base_mat(sp.get("material"))}
                 if known.get(fid) != entry:
                     known[fid] = entry
                     self.store._save()
                     log.info("[%s] Profil gelernt: Filament %s -> %s", self.id, fid, idx)
+
+    @staticmethod
+    def _base_mat(m):
+        mat = (m or "").upper()
+        return next((b for b in ("PETG", "PLA", "ABS", "ASA", "TPU", "PVA", "PC", "PA") if mat.startswith(b)), None)
+
+    def _learned_for(self, spool):
+        """Gelerntes eigenes Profil: zuerst genau für dieses Spoolman-Filament (Farbe), sonst eines, das für
+        dasselbe Hersteller+Material gelernt wurde – so reicht einmal Anlernen für alle Farben."""
+        prof = self.store.data.get("profiles", {})
+        own = prof.get(str(spool.get("filament_id")))
+        if own:
+            return own
+        vend, base = (spool.get("vendor") or "").strip().lower(), self._base_mat(spool.get("material"))
+        if not vend or not base:
+            return None
+        info = None
+        for fid, e in prof.items():
+            v, b = e.get("vendor"), e.get("base")
+            if v is None:                         # ältere Einträge: Hersteller/Material aus Spoolman nachschlagen
+                if info is None:
+                    try:
+                        info = {str(sp.get("filament_id")): ((sp.get("vendor") or "").strip().lower(), self._base_mat(sp.get("material")))
+                                for sp in self.spoolman.spools()}
+                    except Exception:
+                        info = {}
+                v, b = info.get(fid, (None, None))
+            if v == vend and b == base:
+                log.info("[%s] Profil %s von Filament %s übernommen (gleicher Hersteller/Material)", self.id, e["idx"], fid)
+                return e
+        return None
 
     def set_slot_filament(self, key, spool):
         """Schreibt Material/Farbe der Spule in den AMS-Slot bzw. die externe Spule."""
@@ -760,7 +792,7 @@ class BambuPrinter(BasePrinter):
         t = spool.get("extruder_temp")
         if t:
             tmin, tmax = int(t) - 15, int(t) + 15
-        learned = self.store.data.get("profiles", {}).get(str(spool.get("filament_id")))
+        learned = self._learned_for(spool)
         if learned:
             idx = learned["idx"]
             tmin = int(learned.get("tmin") or tmin)
