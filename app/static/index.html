@@ -662,12 +662,15 @@ function firstMarks(p) {
 
 function aspool(p, s, i) {
   const sp = s.spool;
-  const color = (sp && sp.color) || s.color || "";
+  const isExt = s.key === "ext";
+  // Externe Spule (Bambu): der Drucker merkt sich Material/Farbe der letzten Spule auch, wenn keine mehr dranhängt –
+  // ohne in PrintHub zugewiesene Spule deshalb als leer zeigen
+  const extGhost = isExt && !sp && p.type !== "moonraker";
+  const color = extGhost ? "" : ((sp && sp.color) || s.color || "");
   let pct = sp ? 100 : (color ? 100 : 0);
   if (sp && sp.remaining != null && sp.initial) pct = Math.max(2, Math.min(100, sp.remaining / sp.initial * 100));
-  const isExt = s.key === "ext";
   const hub = p.type === "moonraker" ? i + 1 : (isExt ? "E" : i + 1);
-  const mat = (sp && sp.material) || s.material || "–";
+  const mat = extGhost ? "–" : ((sp && sp.material) || s.material || "–");
   // „PLA SnapSpeed“ → groß „PLA“, klein „SnapSpeed“ (Untertyp vom Drucker, auch wenn eine Spule zugewiesen ist)
   const matBase = mat.split(" ")[0];
   const matSub = mat.split(" ").slice(1).join(" ") || (s.material && s.material.split(" ")[0] === matBase ? s.material.split(" ").slice(1).join(" ") : "");
@@ -678,8 +681,8 @@ function aspool(p, s, i) {
   } else if (sp && s.material && sp.material && !sameMaterial(s.material, sp.material)) {
     extra = `<div class="a-warn" title="Am Drucker/Bambu Studio ist für diesen Slot ${esc(s.material)} eingestellt">⚠ Drucker: ${esc(s.material)}</div>`;
   }
-  const name = sp ? esc(stripMat(sp.name, sp.material)) : (color || s.material ? "frei" : "leer");
-  return `<div class="aspool ${p.current_slot === s.key ? "active" : ""}" title="${esc(s.label)} – tippen zum Zuweisen">
+  const name = sp ? esc(stripMat(sp.name, sp.material)) : (extGhost ? "leer" : (color || s.material ? "frei" : "leer"));
+  return `<div class="aspool ${p.current_slot === s.key ? "active" : ""}" title="${esc(s.label)} – tippen zum Zuweisen${extGhost && s.material ? ` (Drucker merkt sich zuletzt ${esc(s.material)})` : ""}">
     <div class="reel3d ${sp || color ? "" : "empty"}">${PH.spool(color || "#64748b", sp || color ? pct / 100 : 0, 60)}<span class="slotno">${hub}</span></div>
     <div class="a-mat">${esc(matBase)}</div><div class="a-sub" title="${esc(mat)}">${matSub ? esc(matSub) : "&nbsp;"}</div>
     <div class="a-g">${sp && sp.remaining != null ? `<b>${Math.round(sp.remaining)} g</b>` : (sp ? `#${sp.id}` : "&nbsp;")}</div>
