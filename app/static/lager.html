@@ -199,7 +199,7 @@
   <div class="mbox card">
     <h2>📶 NFC-Tags beschreiben <span class="muted small" id="ns-prog"></span></h2>
     <div id="ns-body"></div>
-    <label class="chk"><input type="checkbox" id="ns-urlfirst" onchange="try{localStorage.setItem('ph-nfc-urlfirst',this.checked?'1':'')}catch{}">
+    <label class="chk"><input type="checkbox" id="ns-urlfirst" checked>
       Link zuerst – das Handy öffnet die Rolle in PrintHub beim Dranhalten <span class="muted">(empfohlen; OpenSpool-Geräte lesen den Tag dann evtl. nicht)</span></label>
     <div class="mact"><button type="button" onclick="nfcsEnd()">Beenden</button></div>
   </div>
@@ -826,13 +826,13 @@ async function openNfc(id) {
   const url = d.labels[0]?.url || `${location.origin}/assign?spool=${id}`;
   NFC = {id, url, json: nfcJson(id)};
   $("n-title").textContent = `NFC-Tag – Rolle #${id} ${f.vendor} ${f.name}`;
-  try { $("n-urlfirst").checked = (localStorage.getItem("ph-nfc-urlfirst") ?? "1") === "1"; } catch {}
+  $("n-urlfirst").checked = true;            // Standard: Link zuerst (Handy öffnet PrintHub direkt)
   nfcFill();
   $("m-nfc").classList.add("open");
 }
 function nfcFill() {
   const uf = $("n-urlfirst").checked;
-  try { localStorage.setItem("ph-nfc-urlfirst", uf ? "1" : ""); } catch {}
+
   $("n-json").value = NFC.json; $("n-url").value = NFC.url;
   const a = `<b>Daten → Benutzerdefinierter Datensatz</b>, Typ <code>application/json</code>, Inhalt = OpenSpool-Daten (unten kopieren).`;
   const b = `<b>URL / URI</b> → Link (unten kopieren).`;
@@ -865,7 +865,7 @@ async function nfcSeries(ids) {
   let urls = {};
   try { const d = await (await fetch("/api/labels?spools=" + ids.join(","))).json(); (d.labels || []).forEach(l => urls[l.id] = l.url); } catch {}
   NS = {ids, i: 0, urls, ok: 0, busy: false};
-  try { $("ns-urlfirst").checked = (localStorage.getItem("ph-nfc-urlfirst") ?? "1") === "1"; } catch { $("ns-urlfirst").checked = true; }
+  $("ns-urlfirst").checked = true;
   nfcsShow();
   $("m-nfcs").classList.add("open");
 }
