@@ -132,12 +132,23 @@ class MoonrakerPrinter(BasePrinter):
                 "display_status"] + self._extruders()
         if self.light_pin:
             objs.append(self._light_obj())
-        # Snapmaker U1 & Co.: Filament je Kopf (RFID), Lüfter je Kopf, Bauraum – nur abfragen, was es gibt
-        self._extra = self._find_extras()
-        objs += self._extra
-        url = self.base + "/printer/objects/query?" + "&".join(quote(o, safe="_") for o in objs)
+        # Snapmaker U1 & Co.: Filament je Kopf (RFID), Lüfter je Kopf, Bauraum – nur abfragen, was es gibt.
+        # War der Drucker beim Start von PrintHub aus (oder Klipper noch nicht bereit), ist die Liste leer →
+        # nach jedem Wiederverbinden neu suchen, sonst fehlen Bauraum-Lüfter, RFID, Arbeitsschritte usw. bis zum Neustart.
+        base_objs = list(objs)
+
+        def build():
+            self._extra = self._find_extras()
+            return self.base + "/printer/objects/query?" + "&".join(quote(o, safe="_") for o in base_objs + self._extra)
+        url = build()
+        last_try = time.time()
         while True:
             try:
+                if (not self._extra and time.time() - last_try > 30) or (not self.online and self._extra == []):
+                    last_try = time.time()
+                    url = build()
+                    if self._extra:
+                        log.info("[%s] Zusatz-Objekte gefunden: %s", self.id, ", ".join(self._extra))
                 r = self.s.get(url, headers=self.headers, timeout=5)
                 r.raise_for_status()
                 self.handle_status(r.json()["result"]["status"])
