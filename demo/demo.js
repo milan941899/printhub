@@ -4,7 +4,7 @@
   const D = window.PH_DEMO || {fix: {}, scans: []};
   const BASE = new URL(document.baseURI).pathname;            // z. B. /printhub/
   const t0 = Date.now();
-  const mem = {settings: null, scan: 0};
+  const mem = {settings: null, scan: 0, ace: null};   // ace: Trocknen in der Demo (gestartet/gestoppt)
   const realFetch = window.fetch.bind(window);
 
   // URL → "/api/…?query" (ohne Basis-Pfad und Zeitstempel)
@@ -37,7 +37,41 @@
       if (p.remaining_min != null) p.remaining_min = Math.max(1, Math.round(p.remaining_min - add * 1.9));
       if (p.layer && p.total_layers) p.layer = Math.min(p.total_layers - 1, Math.round(p.total_layers * p.progress / 100));
     }
+    for (const p of s.printers || []) if (p.ace) aceLive(p);
     return s;
+  }
+
+  // ACE-Trocknen: Restzeit läuft mit, Temperatur steigt nach dem Start, Auto-Aus ist währenddessen gesperrt
+  function aceLive(p) {
+    const a = p.ace, m = mem.ace;
+    if (m && !m.drying) {
+      Object.assign(a, {drying: false, then: null, remaining_min: null, total_min: null, target: null, last: m.last,
+        temp: Math.max(24, Math.round(m.from - (Date.now() - m.at) / 20000)), humidity: m.hum});
+    } else if (m) {
+      const min = (Date.now() - m.at) / 60000;
+      Object.assign(a, {drying: true, material: m.material, target: m.temp, total_min: m.minutes, then: m.then,
+        remaining_min: Math.max(1, Math.round(m.minutes - min)), temp: Math.min(m.temp, Math.round(26 + min * 12)),
+        humidity: Math.max(9, Math.round(38 - min * 2))});
+    } else if (a.drying) {
+      a.remaining_min = Math.max(1, Math.round(a.remaining_min - (Date.now() - t0) / 60000));
+    }
+    if (p.power) { p.power.keep = a.drying ? "ACE trocknet" : null; }
+  }
+  function aceThen() {   // welcher Auftrag wartet aufs Trocknen
+    if (!mem.ace) { const u = ((lookup("/api/state", "/api/state") || {}).printers || []).find(p => p.ace); return u && u.ace.drying ? u.ace.then : null; }
+    return mem.ace.drying ? mem.ace.then : null;
+  }
+  function liveQueue(q) {
+    q = JSON.parse(JSON.stringify(q));
+    const th = aceThen();
+    for (const it of q.items || []) {
+      if (it.src !== "moonraker" || it.status !== "pending") continue;
+      const was = it.after_dry, now = !!(th && String(th.id) === String(it.id));
+      it.after_dry = now;
+      if (now && !was) { it.waiting = "wartet aufs Trocknen (ACE)"; it.plan = {...(it.plan || {}), text: "startet nach dem Trocknen – Druckwächter: Licht, Plattenprüfung, Freigabe"}; }
+      if (!now && was) { it.waiting = "Druckwächter prüft die Platte"; it.plan = {...(it.plan || {}), text: "startet jetzt – Druckwächter: Einschalten, Licht, Plattenprüfung, Freigabe"}; }
+    }
+    return q;
   }
 
   let toastAt = 0;
@@ -56,7 +90,7 @@
       const f = lookup(full, path);
       if (f && f.img) return realFetch(BASE + "demo/img/" + f.img);
       if (f && f.text != null) return new Response(f.text, {headers: {"Content-Type": f.type || "text/plain"}});
-      if (f) return json(path === "/api/state" ? liveState(f) : f);
+      if (f) return json(path === "/api/state" ? liveState(f) : path === "/api/queue" ? liveQueue(f) : f);
       return json(path.endsWith("s") ? [] : {});
     }
     // schreibende Aufrufe: freundlich bestätigen, nichts speichern
@@ -75,6 +109,22 @@
       mem.settings = {...cur, settings: {...cur.settings, ...b}};
       demoNote("Demo – Einstellung nur bis zum Neuladen gemerkt");
       return json({ok: true, settings: mem.settings.settings});
+    }
+    const ace = path.match(/^\/api\/printers\/[\w-]+\/ace\/(dry|stop)$/);
+    if (ace) {
+      demoNote("Demo – die ACE trocknet nur zum Schein");
+      if (ace[1] === "dry") {
+        if (!(b.temp >= 35 && b.temp <= 65)) return json({error: "Temperatur muss zwischen 35 und 65 °C liegen"}, 400);
+        if (!(b.minutes >= 30 && b.minutes <= 1440)) return json({error: "Dauer muss zwischen 30 Minuten und 24 Stunden liegen"}, 400);
+        const q = lookup("/api/queue", "/api/queue") || {items: []};
+        const job = b.then ? (q.items || []).find(i => String(i.id) === String(b.then)) : null;
+        mem.ace = {drying: true, at: Date.now(), material: b.material, temp: b.temp, minutes: b.minutes, then: job ? {id: job.id, name: job.name} : null};
+        return json({ok: true, message: `Trocknen gestartet: ${b.material || ""} ${b.temp} °C${job ? ` – danach „${job.name}“` : ""}`});
+      }
+      const cur = liveState(lookup("/api/state", "/api/state")).printers.find(p => p.ace);
+      mem.ace = {drying: false, at: Date.now(), from: cur ? cur.ace.temp || 30 : 30, hum: cur ? cur.ace.humidity : null,
+                 last: `abgebrochen ${new Date().toLocaleTimeString("de-DE", {hour: "2-digit", minute: "2-digit"})}`};
+      return json({ok: true, message: "Trocknen gestoppt – die ACE kühlt ab"});
     }
     demoNote();
     if (path === "/api/lager/filament") return json({ok: true, id: 1, spools: []});

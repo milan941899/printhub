@@ -704,7 +704,76 @@ function amsBody(p) {
       ${ext ? `<div class="ams-ext">${aspool(p, ext, 0)}</div>` : ""}
     </div>
     ${p.track_usage ? "" : `<div class="muted small note">Verbrauch wird hier nicht gebucht (Firmware/SpoolLink bucht selbst).</div>`}
+    ${p.ace ? aceRow(p) : ""}
   </div>`;
+}
+
+// ---------- ACE (Anycubic ACE 2 Pro am Klipper-Drucker): Filament trocknen ----------
+function aceRow(p) {
+  const a = p.ace, nm = esc(a.name || "ACE");
+  if (!a.connected) return `<div class="ace-row"><span class="ace-t">♨ ${nm}</span><span class="muted">nicht verbunden</span></div>`;
+  const t = a.temp != null ? `<span>🌡 <b>${Math.round(a.temp)}°</b>${a.drying ? ` / ${a.target}°` : ""}</span>` : "";
+  const h = a.humidity != null ? `<span>💧 <b>${Math.round(a.humidity)} %</b></span>` : "";
+  if (a.drying) {
+    const pct = a.total_min ? Math.max(0, Math.min(100, Math.round(100 * (1 - a.remaining_min / a.total_min)))) : 0;
+    return `<div class="ace-row on">
+      <span class="ace-t">♨ ${nm} trocknet${a.material ? " " + esc(a.material) : ""}</span>${t}${h}<span>⏱ noch <b>${PH.dur(Math.max(60, a.remaining_min * 60))}</b></span>
+      <button type="button" class="small-btn" onclick="aceStop('${p.id}')">■ Stopp</button>
+      <div class="ace-bar"><i style="width:${pct}%"></i></div>
+      <div class="ace-sub">${a.then ? `<span>▶ danach drucken: <b>${esc(a.then.name)}</b></span>` : ""}<span>🔒 Automatisches Ausschalten gesperrt, bis die ACE abgekühlt ist</span></div>
+    </div>`;
+  }
+  const last = a.last ? `<span class="muted">zuletzt: ${esc(a.last)}</span>` : "";
+  return `<div class="ace-row"><span class="ace-t">♨ ${nm}</span>${t}${h}${last}
+    <button type="button" class="small-btn primary" onclick="aceOpen('${p.id}')">♨ Trocknen</button></div>`;
+}
+function aceOpen(pid, qid) {
+  const p = lastPrinters.find(x => x.id === pid);
+  if (!p || !p.ace) return;
+  const a = p.ace, pre = a.presets || [];
+  let m = document.getElementById("m-ace");
+  if (!m) {
+    m = document.createElement("div"); m.className = "modal"; m.id = "m-ace";
+    document.body.appendChild(m);
+  }
+  const jobs = (X.queue || []).filter(q => q.status === "pending" && q.src === "moonraker" && q.printer === p.name);
+  const mats = [...new Set(p.slots.map(s => s.material).filter(Boolean))];
+  const def = pre.find(x => x.m === mats[0]) || pre[0] || {m: "PLA", t: 50, h: 4};
+  m.innerHTML = `<form class="mbox card" onsubmit="event.preventDefault();aceStart('${pid}')">
+    <h2>♨ Filament trocknen</h2><div class="muted">${esc(a.name || "ACE")} · ${esc(p.name)}</div>
+    <div class="ace-pre">${pre.map(x => `<button type="button" class="small-btn${x.m === def.m ? " on" : ""}" data-m="${esc(x.m)}" data-t="${x.t}" data-h="${x.h}"
+      onclick="acePick(this)">${esc(x.m)}<br><span class="muted">${x.t}° · ${x.h} h</span></button>`).join("")}</div>
+    <div class="ace-f">
+      <label class="field"><span class="lab">Temperatur °C</span><input id="ace-t" type="number" min="${a.min_temp || 35}" max="${a.max_temp || 65}" step="1" value="${def.t}" required></label>
+      <label class="field"><span class="lab">Dauer (Std.)</span><input id="ace-h" type="number" min="0.5" max="24" step="0.5" value="${def.h}" required></label>
+    </div>
+    <input type="hidden" id="ace-m" value="${esc(def.m)}">
+    <label class="field"><span class="lab">Danach drucken</span>
+      <select id="ace-q"><option value="">– nur trocknen –</option>${jobs.map(q => `<option value="${esc(String(q.id))}"${String(q.id) === String(qid || "") ? " selected" : ""}>${esc(q.name)}</option>`).join("")}</select></label>
+    <div class="muted small">Ist ein Auftrag gewählt, gibt der Druckwächter ihn erst frei, wenn das Trocknen fertig ist – dann wie immer mit Licht und Plattenprüfung.
+      Solange die ACE trocknet und abkühlt, schaltet PrintHub den ${esc(p.name)} nicht über den Shelly aus.</div>
+    <div class="mact"><span style="flex:1"></span><button type="button" onclick="document.getElementById('m-ace').classList.remove('open')">Abbrechen</button><button class="primary" type="submit">♨ Starten</button></div>
+  </form>`;
+  m.classList.add("open");
+}
+function acePick(b) {
+  b.parentNode.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+  document.getElementById("ace-t").value = b.dataset.t;
+  document.getElementById("ace-h").value = b.dataset.h;
+  document.getElementById("ace-m").value = b.dataset.m;
+}
+async function aceStart(pid) {
+  const body = {material: document.getElementById("ace-m").value, temp: +document.getElementById("ace-t").value,
+                minutes: Math.round(+document.getElementById("ace-h").value * 60), then: document.getElementById("ace-q").value || null};
+  const r = await (await fetch(`/api/printers/${pid}/ace/dry`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})).json();
+  PH.toast(r.error || r.message || "Trocknen gestartet ♨", !!r.error);
+  if (!r.error) { document.getElementById("m-ace").classList.remove("open"); setTimeout(() => { refresh(); loadQueue(); }, 600); }
+}
+async function aceStop(pid) {
+  if (!confirm("Trocknen abbrechen? Ein Auftrag, der aufs Trocknen wartet, bleibt in der Warteschlange.")) return;
+  const r = await (await fetch(`/api/printers/${pid}/ace/stop`, {method: "POST"})).json();
+  PH.toast(r.error || r.message || "Trocknen gestoppt", !!r.error);
+  setTimeout(() => { refresh(); loadQueue(); }, 600);
 }
 
 // ---------- Layout der Übersicht: Bausteine (pro Gerät gemerkt) ----------
@@ -1324,11 +1393,12 @@ async function loadQueue() {
       return `<div class="qi" data-q="${qid}">
       ${q.status === "pending" ? `<span class="qgrip" title="Ziehen: Reihenfolge ändern">⠿</span>` : `<span class="qgrip off"></span>`}
       <div class="qimg" style="${thumb ? `background-image:url('${thumb}')` : ""}">${thumb ? "" : "🧊"}</div>
-      <div style="min-width:0"><div class="qn">${esc(q.name)}${q.status === "printing" ? `<span class="qtag">druckt</span>` : q.manual ? `<span class="qtag">wartet auf Start</span>` : ""}</div>
+      <div style="min-width:0"><div class="qn">${esc(q.name)}${q.status === "printing" ? `<span class="qtag">druckt</span>` : q.after_dry ? `<span class="qtag ace">♨ nach dem Trocknen</span>` : q.manual ? `<span class="qtag">wartet auf Start</span>` : ""}</div>
         <div class="qm"><span class="qsrc ${mr ? "mr" : "bb"}" title="${mr ? "Warteschlange in Moonraker (Klipper)" : "Warteschlange in Bambuddy"}">${mr ? "Moonraker" : "Bambuddy"}</span>${esc(q.printer)}${q.seconds ? " · ⏱ " + PH.dur(q.seconds) : ""}${q.grams ? " · " + PH.g(q.grams) : ""}${q.plate ? " · " + esc(q.plate) : ""}
           ${q.waiting && q.status === "pending" ? ` · <span class="w">${esc(q.waiting)}</span>` : ""}</div>${chk}${tips}${pl}</div>
       <div class="qb">${q.status === "pending" ? `<button class="small-btn primary" onclick="qAct('${qid}','jetzt')" title="${d.waechter ? `Über den Druckwächter: einschalten, Licht, Plattenprüfung, dann ${mr ? "Freigabe und Start in Moonraker" : "Start"}` : mr ? "Moonraker startet sofort" : "Bambuddy startet sofort"}">▶ Jetzt</button>
         <button class="small-btn${q.scheduled ? " on" : ""}" onclick="qPlan('${qid}')" title="Startzeit planen">🕘</button>
+        ${mr && !q.after_dry && (lastPrinters.find(x => x.name === q.printer) || {}).ace ? `<button class="small-btn" onclick="aceOpen('${(lastPrinters.find(x => x.name === q.printer) || {}).id}','${qid}')" title="Erst Filament in der ACE trocknen, dann drucken">♨</button>` : ""}
         <button class="small-btn" onclick="qAct('${qid}','top')" title="Nach vorne holen">⬆</button>
         <button class="small-btn" onclick="qAct('${qid}','cancel')" title="Aus der Warteschlange nehmen">🗑</button>` : ""}</div>
     </div>`; }).join("");
