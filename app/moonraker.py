@@ -592,16 +592,47 @@ class MoonrakerPrinter(BasePrinter):
     def set_slot_filament(self, key, spool):
         """Spoolman-Spule am Kopf hinterlegen (SET_SPOOL_ID; 0 = keine) und – bei Rollen ohne Snapmaker-Chip –
         Hersteller/Material/Farbe an den Kopf schreiben, damit OrcaSlicer beim Filament-Sync das passende
-        eigenständige Profil findet (Hersteller + Typ wie in Spoolman)."""
+        eigenständige Profil findet (Hersteller + Typ wie in Spoolman). Ist der U1 aus, wird alles beim
+        nächsten Einschalten nachgeholt (Rückgabe: Hinweistext)."""
         n = int(key[1:])
         sid = int((spool or {}).get("id") or 0)
-        r = self.s.post(self.base + "/printer/gcode/script", params={"script": f"SET_SPOOL_ID CHANNEL={n} SPOOL_ID={sid}"},
-                        headers=self.headers, timeout=10)
-        r.raise_for_status()
-        log.info("[%s] Kopf %s: Spoolman-Spule %s am Drucker hinterlegt", self.id, key, sid or "–")
+        pend = self.__dict__.setdefault("_cfg_pending", {})
+        cmds = [f"SET_SPOOL_ID CHANNEL={n} SPOOL_ID={sid}"]
         if spool:
-            self._push_filament_cfg(n, spool)
-        return True
+            try:
+                sl = next((x for x in self.slots() if x["key"] == f"T{n}"), {})
+            except Exception:
+                sl = {}
+            if not sl.get("rfid"):
+                try:
+                    cmds.append(self._filament_cfg_cmd(n, spool))
+                except ValueError as e:
+                    log.info("[%s] Kopf %s: %s", self.id, key, e)
+        if not self.online:
+            pend[n] = cmds
+            log.info("[%s] Kopf %s: U1 aus – wird beim Einschalten eingestellt", self.id, key)
+            return f"{self.name} ist aus – der Kopf wird beim nächsten Einschalten eingestellt"
+        with self.lock:
+            busy = ((self.status_data.get("print_stats") or {}).get("state") or "") in ("printing", "paused")
+        try:
+            self._script(cmds[0])
+            log.info("[%s] Kopf %s: Spoolman-Spule %s am Drucker hinterlegt", self.id, key, sid or "–")
+            if len(cmds) > 1:
+                if busy:
+                    pend[n] = cmds[1:]
+                    log.info("[%s] Kopf %s: Material/Farbe nach dem Druck setzen", self.id, key)
+                else:
+                    self._script(cmds[1])
+                    log.info("[%s] Kopf %s am Drucker gesetzt: %s", self.id, key, cmds[1].split(" ", 2)[2])
+            pend.pop(n, None) if not busy or len(cmds) == 1 else None
+        except requests.exceptions.ConnectionError:
+            pend[n] = cmds
+            return f"{self.name} nicht erreichbar – der Kopf wird eingestellt, sobald er wieder da ist"
+        return None
+
+    def _script(self, cmd):
+        r = self.s.post(self.base + "/printer/gcode/script", params={"script": cmd}, headers=self.headers, timeout=10)
+        r.raise_for_status()
 
     def _filament_cfg_cmd(self, n, spool):
         mat = (spool.get("material") or "").upper().replace("-", " ").replace("+", " ").split()
@@ -614,40 +645,17 @@ class MoonrakerPrinter(BasePrinter):
         return (f"SET_PRINT_FILAMENT_CONFIG CONFIG_EXTRUDER={n} VENDOR={vendor} FILAMENT_TYPE={base} "
                 f"FILAMENT_SUBTYPE=NONE FILAMENT_COLOR_RGBA={rgba}")
 
-    def _push_filament_cfg(self, n, spool):
-        """Material/Farbe an Kopf n. Snapmaker-Rollen mit Chip bleiben unangetastet; während eines Drucks
-        oder wenn der U1 aus ist, wird es nachgeholt."""
-        sl = next((x for x in self.slots() if x["key"] == f"T{n}"), {})
-        if sl.get("rfid"):
-            log.info("[%s] Kopf T%s: Rolle mit Chip – Material/Farbe bleiben wie vom Chip", self.id, n)
-            return
-        cmd = self._filament_cfg_cmd(n, spool)
-        pend = self.__dict__.setdefault("_cfg_pending", {})
-        with self.lock:
-            busy = ((self.status_data.get("print_stats") or {}).get("state") or "") in ("printing", "paused")
-        if busy:
-            pend[n] = cmd
-            log.info("[%s] Kopf T%s: Material/Farbe nach dem Druck setzen", self.id, n)
-            return
-        try:
-            r = self.s.post(self.base + "/printer/gcode/script", params={"script": cmd}, headers=self.headers, timeout=10)
-            r.raise_for_status()
-            pend.pop(n, None)
-            log.info("[%s] Kopf T%s am Drucker gesetzt: %s", self.id, n, cmd.split(" ", 2)[2])
-        except Exception:
-            pend[n] = cmd
-            raise
-
     def _flush_filament_cfg(self, state):
+        """Zuweisungen nachholen, die der U1 verpasst hat (war aus / druckte gerade)."""
         pend = self.__dict__.get("_cfg_pending")
         if not pend or state in ("printing", "paused"):
             return
-        for n, cmd in list(pend.items()):
+        for n, cmds in list(pend.items()):
             try:
-                r = self.s.post(self.base + "/printer/gcode/script", params={"script": cmd}, headers=self.headers, timeout=10)
-                r.raise_for_status()
+                for c in (cmds if isinstance(cmds, list) else [cmds]):
+                    self._script(c)
                 pend.pop(n, None)
-                log.info("[%s] Kopf T%s nachgeholt: %s", self.id, n, cmd.split(" ", 2)[2])
+                log.info("[%s] Kopf T%s nachgeholt: %s", self.id, n, " / ".join(cmds if isinstance(cmds, list) else [cmds]))
             except Exception as e:
                 log.debug("[%s] Kopf T%s nachholen: %s", self.id, n, e)
                 return

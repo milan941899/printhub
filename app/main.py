@@ -2689,7 +2689,9 @@ def _assign_slot(p, slot, spool_id):
     # Material + Farbe auch am Drucker einstellen (Bambu), damit Bambuddy/Bambu Studio es sehen
     if (spool_id or p.type == "moonraker") and hasattr(p, "set_slot_filament") and settings["sync_slots"]:
         try:
-            p.set_slot_filament(slot, spoolman.spool(spool_id) if spool_id else None)
+            note = p.set_slot_filament(slot, spoolman.spool(spool_id) if spool_id else None)
+            if isinstance(note, str) and note:
+                warn = (warn + " " if warn else "") + "Zugewiesen ✓ – " + note
         except Exception as e:
             warn = (warn + " " if warn else "") + f"Am Drucker nicht gesetzt: {e}"
     return warn
