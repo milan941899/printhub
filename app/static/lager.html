@@ -909,6 +909,7 @@ async function nfcSeries(ids) {
   let urls = {};
   try { const d = await (await fetch("/api/labels?spools=" + ids.join(","))).json(); (d.labels || []).forEach(l => urls[l.id] = l.url); } catch {}
   NS = {ids, i: 0, urls, ok: 0, busy: false};
+  nfcsGuard();
   $("ns-urlfirst").checked = true;
   $("ns-urlrow").style.display = "";
   nfcsShow();
@@ -935,8 +936,21 @@ function nfcsShow() {
       <button type="button" class="small-btn" onclick="NS.i=Math.max(0,NS.i-1);nfcsShow()" ${NS.i ? "" : "disabled"}>← Zurück</button>
       <button type="button" class="small-btn" onclick="NS.i++;nfcsShow()">Überspringen →</button></div>`;
 }
+// Solange die Serie offen ist, „hört“ PrintHub selbst auf Tags – sonst liest Android den gerade beschriebenen Tag
+// sofort aus und springt auf die Seite der Rolle, wenn man das Handy nicht schnell genug wegnimmt.
+async function nfcsGuard() {
+  if (!("NDEFReader" in window) || (NS && NS.ctrl)) return;
+  try {
+    const ctrl = new AbortController(), r = new NDEFReader();
+    r.onreading = () => {};          // gelesene Tags während der Serie einfach ignorieren
+    r.onreadingerror = () => {};
+    await r.scan({signal: ctrl.signal});
+    if (NS) NS.ctrl = ctrl; else ctrl.abort();
+  } catch {}
+}
 async function nfcsWrite() {
   if (NS.busy) return;
+  nfcsGuard();
   const id = NS.ids[NS.i], url = NS.urls[id] || `${location.origin}/assign?spool=${id}`;
   NS.busy = true; $("ns-go").disabled = true; $("ns-st").textContent = "Tag jetzt ans Handy halten …";
   try {
@@ -952,7 +966,11 @@ async function nfcsWrite() {
     $("ns-go").disabled = false;
   } finally { NS.busy = false; }
 }
-function nfcsEnd() { closeM(); if (NS && NS.ok) load(); NS = null; NP = null; }
+function nfcsEnd() {
+  closeM();
+  try { NS && NS.ctrl && NS.ctrl.abort(); } catch {}
+  if (NS && NS.ok) load(); NS = null; NP = null;
+}
 function nfcCopy(id) {
   const el = $(id); el.select(); el.setSelectionRange(0, 9999);
   let ok = false; try { ok = document.execCommand("copy"); } catch {}
