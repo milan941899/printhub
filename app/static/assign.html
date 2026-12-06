@@ -20,6 +20,25 @@
 <section class="card" id="spool">Lade Spule …</section>
 <div id="printers"></div>
 <script>
+// Tag-/QR-Scan öffnet jedes Mal einen neuen Browser-Tab → der jeweils vorherige Tag-Tab schließt sich selbst.
+// Nur Tabs, in denen noch nicht weitergeklickt wurde (history.length 1) – andere lässt der Browser ohnehin nicht zu.
+(function () {
+  if (history.length > 1) return;
+  const me = String(Date.now()) + Math.random();
+  try { localStorage.setItem("ph-tagtab", me); } catch {}
+  const bye = () => { if (history.length <= 1) window.close(); };
+  try {
+    const bc = new BroadcastChannel("ph-tagtab");
+    bc.postMessage(me);
+    bc.onmessage = e => { if (e.data !== me) bye(); };
+  } catch {}
+  // im Hintergrund schlafende Tabs: beim Zurückholen prüfen, ob es inzwischen einen neueren Tag-Tab gibt
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    try { const l = localStorage.getItem("ph-tagtab"); if (l && l !== me) bye(); } catch {}
+  });
+})();
+
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const spoolId = Number(new URLSearchParams(location.search).get("spool"));
 
