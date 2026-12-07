@@ -197,7 +197,9 @@ class KlipperGuard:
                       "status": "pending", "printer": p.name, "pid": p.id, "seconds": m["seconds"], "grams": m["grams"],
                       "position": i + 1, "manual": True,
                       "thumb_url": f"/api/printers/{p.id}/gcode-thumb?fn={j['filename']}",
-                      "waiting": s["waiting"] if s["active"] == j["job_id"] else ""}
+                      "waiting": s["waiting"] if s["active"] == j["job_id"] else "",
+                      "asking": s.get("asking") if s["active"] == j["job_id"] and str(s["waiting"]).startswith("wartet:")
+                      and s.get("answer") is None else ""}
                 try:
                     it["check"] = self._check(p, m)
                 except Exception as e:

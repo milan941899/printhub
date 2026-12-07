@@ -91,6 +91,9 @@ select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid 
 .grp{font-size:11px;letter-spacing:.12em;color:var(--muted);margin:14px 0 0}
 #big{max-width:100%;max-height:70vh;display:block;margin:auto;border-radius:12px;background:var(--panel2)}
 #toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:8px 14px;display:none;z-index:9}
+#refresh.spin svg{animation:sp 1s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}
+.skel{height:300px;border-radius:16px;background:linear-gradient(90deg,var(--panel) 0%,var(--panel2) 50%,var(--panel) 100%);background-size:200% 100%;animation:sk 1.2s ease-in-out infinite}
+@keyframes sk{to{background-position:-200% 0}}
 #busy{position:fixed;inset:0;background:rgba(0,0,0,.25);display:none;z-index:8}
 </style>
 </head>
@@ -155,7 +158,7 @@ if (bridge) {
   window.orca.onMessage(m => {
     if (!m || typeof m !== "object") return;
     if (m.kind === "api" && pending[m.id]) { const p = pending[m.id]; delete pending[m.id]; m.ok ? p.res(m.data) : p.rej(new Error(m.error || "Fehler")); }
-    else if (m.kind === "data") { busy(false); m.data && m.data.error ? toast(m.data.error) : show(m.data); }
+    else if (m.kind === "data") { busy(false); $("refresh").classList.remove("spin"); m.data && m.data.error ? (D ? toast(m.data.error) : showError(m.data.error)) : show(m.data); }
     else if (m.kind === "error") { busy(false); toast(m.error); }
   });
 }
@@ -293,8 +296,11 @@ async function doAssign(key, sid) {
     refresh();
   } catch (e) { busy(false); toast(e.message); }
 }
+function showError(t) {
+  $("cards").innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:30px" class="bad">${esc(t)}<br><span class="muted">Senden geht trotzdem – ohne Prüfung.</span></div>`;
+}
 function refresh() {
-  busy(true);
+  $("refresh").classList.add("spin");
   if (bridge) { bridge.postMessage({action: "refresh", mapping: MAP}); return; }
   setTimeout(() => { busy(false); D.job.filaments.forEach(f => { if (MAP[f.id] != null) f.head = MAP[f.id]; }); show(D); }, 200);    // Vorschau im Browser
 }
@@ -412,10 +418,13 @@ function openHead(fid) {
     }).join("") + `</div>`, b => b.querySelectorAll(".sp").forEach(x => x.onclick = () => {
       const h = +x.dataset.h, old = f.head;
       for (const k of Object.keys(MAP)) if (MAP[k] === h && +k !== fid) MAP[k] = old;     // tauschen
-      MAP[fid] = h; $("dlg").classList.remove("on"); refresh();
+      MAP[fid] = h; $("dlg").classList.remove("on");
+      D.job.filaments.forEach(x => { if (MAP[x.id] != null) x.head = MAP[x.id]; });
+      show(Object.assign({}, D, {mapping: MAP})); refresh();          // sofort anzeigen, Prüfung kommt gleich nach
     }));
 }
-$("automap").onclick = () => { MAP = Object.assign({}, MAP, D.auto_mapping || {}); refresh(); };
+$("automap").onclick = () => { MAP = Object.assign({}, MAP, D.auto_mapping || {});
+  D.job.filaments.forEach(x => { if (MAP[x.id] != null) x.head = MAP[x.id]; }); show(Object.assign({}, D, {mapping: MAP})); refresh(); };
 $("send").onclick = () => {
   const warnings = D ? D.job.filaments.filter(f => f.used && !["ok", "unknown"].includes(f.status)).map(f => `Kopf ${f.head + 1}: ${problem(f)}`) : [];
   if (!PLAN_OK) return toast("Startzeit prüfen");
@@ -428,8 +437,12 @@ $("cancel").onclick = () => bridge ? bridge.postMessage({action: "cancel"}) : to
 // Startdaten: vom Plugin eingesetzt; im Browser (Vorschau) erfundene Beispieldaten
 let START = null;
 try { START = JSON.parse(document.getElementById("phdata").textContent); } catch (e) {}
-if (START && START.error) toast(START.error);
-show(START && !START.error ? START : {
+if (bridge) bridge.postMessage({action: "ready"});
+if (START && START.loading) {
+  $("file").textContent = START.name || "…"; $("meta1").textContent = "PrintHub prüft Köpfe und Rollen …";
+  $("cards").innerHTML = '<div class="skel"></div><div class="skel"></div><div class="skel"></div><div class="skel"></div>';
+} else if (START && START.error) { showError(START.error); }
+else show(START ? START : {
   name: "Beispielteil.gcode", printer: {id: "u1", name: "Snapmaker U1", online: false},
   job: {seconds: 7954, grams: 26.4, layers: 175, changes: 52, thumbnail: "", filaments: [
     {id: 0, type: "PETG", color: "#1E90FF", grams: 6.9, used: true, status: "ok", head: 0, after: 633, suggest: []},

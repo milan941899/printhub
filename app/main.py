@@ -2864,7 +2864,20 @@ def _orca_queue_planned(p, fn):
 orca_send.plan_preview = _orca_plan_preview
 orca.deliver_at = _orca_deliver_at
 orca.on_queued = _orca_queued
-ORCA_PLUGIN_VERSION = "1.2.0"
+
+
+def _orca_start_now(fn):
+    """„Jetzt“ für eine geplante Orca-Datei: Planung aufheben – der Druckwächter startet sie wie jeden Auftrag."""
+    job = _orca_job(fn)
+    if job:
+        job["plan"] = {"mode": "now", "time": ""}
+        job["start_now"] = True
+        with store.lock:
+            store._save()
+
+
+orca.on_start_now = _orca_start_now
+ORCA_PLUGIN_VERSION = "1.3.0"
 
 
 async def api_orca(request):
@@ -2875,7 +2888,10 @@ async def api_orca(request):
             return JSONResponse({"printhub": True, "plugin_version": ORCA_PLUGIN_VERSION,
                                  "printer": p.id if p else None})
         if act == "page":
-            return HTMLResponse(await run_in_threadpool(orca_send.page))
+            html, etag = await run_in_threadpool(orca_send.page)
+            if request.headers.get("if-none-match") == etag:
+                return Response(status_code=304, headers={"ETag": etag})
+            return HTMLResponse(html, headers={"ETag": etag})
         if act == "plugin.py":
             return await api_orca_plugin(request)
         body = await request.json() if request.method == "POST" else {}
@@ -2886,6 +2902,8 @@ async def api_orca(request):
         return JSONResponse(await run_in_threadpool(fn, body))
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
+    except LookupError:
+        return JSONResponse({"error": "neu", "resend": True}, status_code=409)
     except Exception as e:
         log.exception("Orca-Sendefenster")
         return JSONResponse({"error": f"Fehler in PrintHub: {e}"}, status_code=500)
@@ -3756,6 +3774,10 @@ def _parse_when(s, now):
 
 
 def _queue_set_plan(qid, b, by="PrintHub"):
+    if str(qid).startswith("inbox:"):
+        raise ValueError("Die Datei ist noch nicht am Drucker – planen geht im Orca-Sendefenster")
+    if ":" not in str(qid):
+        qid = int(qid)
     if ":" in str(qid):
         return _kqueue_set_plan(str(qid), b, by)
     items = {q["id"]: q for q in bambuddy.queue()}
@@ -3843,8 +3865,18 @@ def _qlog(qid, name, text):
 
 def _queue_action(qid, action, by="PrintHub"):
     """jetzt (über den Druckwächter) · top · cancel. Gibt Kurztext zurück."""
+    if str(qid).startswith("inbox:"):              # von Orca angenommen, noch nicht am Drucker
+        _, pid, fn = str(qid).split(":", 2)
+        return orca.inbox_action(pid, fn, action)
+    if ":" in str(qid) and action in ("chk", "force", "del"):     # Antwort auf eine Rückfrage des Druckwächters
+        pid, jid = str(qid).split(":", 1)
+        res = kguard.button(pid, action, jid)
+        if res == "Dieser Auftrag wartet gerade nicht auf eine Antwort":
+            raise ValueError(res)
+        return res
     if ":" in str(qid):
         return kguard.action(str(qid), action, by)
+    qid = int(qid)
     items = {q["id"]: q for q in bambuddy.queue()}
     q = items.get(int(qid))
     if not q:
@@ -3909,7 +3941,7 @@ async def api_queue_plan(request):
 async def api_queue_action(request):
     qid, action = request.path_params["qid"], request.path_params["action"]
     action = {"start": "jetzt"}.get(action, action)
-    if action not in ("jetzt", "top", "cancel"):
+    if action not in ("jetzt", "top", "cancel", "chk", "force", "del"):
         return JSONResponse({"error": "Unbekannte Aktion"}, status_code=404)
     try:
         msg = await run_in_threadpool(_queue_action, qid, action)
@@ -5422,8 +5454,8 @@ app = Starlette(
         Route("/api/queue", api_queue),
         Route("/api/queue/reorder", api_queue_reorder, methods=["POST"]),
         Route("/api/queue/history", api_queue_history),
-        Route("/api/queue/{qid:int}/plan", api_queue_plan, methods=["POST"]),
-        Route("/api/queue/{qid:int}/{action}", api_queue_action, methods=["POST"]),
+        Route("/api/queue/{qid}/plan", api_queue_plan, methods=["POST"]),
+        Route("/api/queue/{qid}/{action}", api_queue_action, methods=["POST"]),
         Route("/api/bambuddy/thumb", api_bambuddy_thumb),
         Route("/api/printers/{pid}/light", api_light, methods=["POST"]),
         Route("/api/printers/{pid}/fan", api_chamber_fan, methods=["POST"]),

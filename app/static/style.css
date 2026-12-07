@@ -847,6 +847,7 @@ body:not(.tg-on) .evr .tgb.on { opacity:.45; }
 .qchk { font-size:12px; margin-top:3px; color:var(--muted); }
 .qtip { font-size:12px; margin-top:4px; color:var(--ok, #34d399); display:flex; flex-wrap:wrap; gap:4px 8px; align-items:center; }
 .qtip.bad { color:var(--warn); }
+.qask { font-size:12.5px; margin-top:6px; color:var(--warn); display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center; }
 .qchk.bad { color:var(--err); } .qchk.warn { color:var(--warn); }
 .qi .qb { display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end; }
 .qh { display:flex; flex-direction:column; margin-top:8px; }

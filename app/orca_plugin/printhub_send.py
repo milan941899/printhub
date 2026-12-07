@@ -45,6 +45,21 @@ class PrintHub:
     def __init__(self, key):
         self.key = key or ""
 
+    def page(self):
+        """Fenster-Seite von PrintHub – zwischengespeichert, neu geladen nur wenn sie sich geändert hat (ETag)."""
+        req = urllib.request.Request(PRINTHUB + "/api/orca/page", headers={"X-Api-Key": self.key,
+                                     **({"If-None-Match": _PAGE["etag"]} if _PAGE.get("etag") else {})})
+        try:
+            with _opener().open(req, timeout=10) as r:
+                _PAGE["html"], _PAGE["etag"] = r.read().decode("utf-8"), r.headers.get("ETag") or ""
+        except urllib.error.HTTPError as e:
+            if e.code != 304 or not _PAGE.get("html"):
+                raise RuntimeError(f"PrintHub antwortet mit {e.code}")
+        except Exception as e:
+            if not _PAGE.get("html"):
+                raise RuntimeError(f"PrintHub nicht erreichbar ({e})")
+        return _PAGE["html"]
+
     def call(self, path, body=None, timeout=20):
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(PRINTHUB + "/api/orca/" + path, data=data, method="POST" if data else "GET",
@@ -63,15 +78,30 @@ class PrintHub:
         return raw.decode("utf-8") if path == "page" else json.loads(raw.decode("utf-8"))
 
 
+_PAGE = {}
+RE_THUMB = re.compile(r";\s*thumbnail(?:_PNG)? begin (\d+)x(\d+) \d+[^\n]*\n.*?;\s*thumbnail(?:_PNG)? end[^\n]*\n?", re.S)
+RE_ANYTHUMB = re.compile(r";\s*thumbnail\w* begin.*?;\s*thumbnail\w* end[^\n]*\n?", re.S)
+
+
 def _excerpt(path):
+    """Nur das, was PrintHub braucht: Kommentarzeilen (Einstellungen, Zusammenfassung), die Bett-Mesh-Zeile und
+    das größte Vorschaubild – statt rund 1 MB G-Code."""
     size = os.path.getsize(path)
     with open(path, "rb") as f:
-        head = f.read(min(size, HEAD_BYTES))
-        tail = b""
+        head = f.read(min(size, HEAD_BYTES)).decode("utf-8", "ignore")
+        tail = ""
         if size > HEAD_BYTES:
             f.seek(max(HEAD_BYTES, size - TAIL_BYTES))
-            tail = f.read()
-    return head.decode("utf-8", "ignore"), tail.decode("utf-8", "ignore")
+            tail = f.read().decode("utf-8", "ignore")
+    best, area = "", 0
+    for m in RE_THUMB.finditer(head):
+        a = int(m.group(1)) * int(m.group(2))
+        if a > area:
+            best, area = m.group(0), a
+    head = RE_ANYTHUMB.sub("", head)
+    keep = lambda txt: "\n".join(l for l in txt.splitlines()
+                                  if l.startswith(";") or l[:18].upper() == "BED_MESH_CALIBRATE")
+    return keep(head) + "\n" + best, keep(tail)
 
 
 RE_MESH = re.compile(rb"(?mi)^(BED_MESH_CALIBRATE\b)([^\r\n]*)")
@@ -102,14 +132,25 @@ class SendWindow:
         self.result = None                 # "send" | "cancel"
         self.error = ""
         self.window = None
+        self.token = None                  # PrintHub merkt sich den ausgewerteten G-Code → Neuladen ohne neue Daten
+        self.ready = threading.Event()     # Seite im Fenster ist geladen
 
     def check(self, mapping=None):
+        body = {"filename": self.filename, "mapping": mapping or {}}
+        if self.token:
+            try:
+                data = self.hub.call("check", dict(body, token=self.token), timeout=15)
+                return data
+            except RuntimeError as e:
+                if str(e) != "neu":
+                    raise
         head, tail = _excerpt(self.gcode_path)
-        return self.hub.call("check", {"head": head, "tail": tail, "filename": self.filename,
-                                       "mapping": mapping or {}}, timeout=30)
+        data = self.hub.call("check", dict(body, head=head, tail=tail), timeout=30)
+        self.token = data.get("token")
+        return data
 
     def open(self, data):
-        page = self.hub.call("page")
+        page = self.hub.page()
         blob = json.dumps(data, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
         page = page.replace("__PH_DATA__", blob)
         self.window = orca.host.ui.create_window(html=page, title="PrintHub – Senden", width=920, height=800,
@@ -132,7 +173,9 @@ class SendWindow:
         if not isinstance(m, dict):
             return
         act = m.get("action")
-        if act == "cancel":
+        if act == "ready":
+            self.ready.set()
+        elif act == "cancel":
             self.result = "cancel"
             self.done.set()
         elif act in ("api", "refresh", "send"):
@@ -199,12 +242,19 @@ class PrintHubSendStep(orca.slicing.SlicingPipelineCapabilityBase):
             return orca.ExecutionResult.success("Kein G-Code zum Prüfen – normal senden")
         hub = PrintHub(str(get("printhost_apikey") or "").strip().strip('"'))
         win = SendWindow(hub, path, os.path.basename(str(ctx.output_name or "")) or os.path.basename(path))
+        result = {}
+
+        def load():
+            try:
+                result["data"] = win.check()
+            except Exception as e:
+                result["data"] = {"error": str(e)}
+            win.ready.wait(20)
+            win.post({"kind": "data", "data": result["data"]})
+        loader = threading.Thread(target=load, daemon=True)
+        loader.start()                     # PrintHub prüft, während das Fenster schon aufgeht
         try:
-            data = win.check()
-        except Exception as e:
-            data = {"error": str(e)}
-        try:
-            win.open(data)
+            win.open({"loading": True, "name": win.filename})
         except Exception as e:
             # Fenster nicht möglich (z. B. PrintHub-Seite nicht abrufbar) → nicht blockieren, normal senden
             return orca.ExecutionResult.success(f"PrintHub-Fenster nicht verfügbar ({e}) – normal gesendet")

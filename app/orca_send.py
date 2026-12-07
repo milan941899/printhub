@@ -5,9 +5,12 @@ PrintHub liest daraus Filamente, Gramm, Zeit, Vorschaubild und vergleicht mit de
 (Spoolman): reicht die Rolle? passt das Material? gibt es dieselbe Rolle im Lager oder in einem anderen Kopf?
 PrintHub bucht hier nichts in Spoolman – das macht weiterhin nur die normale Verbrauchsbuchung nach dem Druck.
 """
+import copy
+import hashlib
 import logging
 import os
 import re
+import threading
 import time
 
 log = logging.getLogger("printhub.orcasend")
@@ -139,9 +142,23 @@ class OrcaSend:
         self.assign, self.default_pid = assign, default_pid
         self.data_dir, self.static = data_dir, static_dir
         self.plan_preview = None           # aus main: Planung prüfen (Druckfenster, Zeiten)
+        self._jobs = {}                    # Kennung → ausgewerteter G-Code (für schnelles Neuladen ohne neue Daten)
+        self._dev = {}                     # Drucker → (Zeit, Einstellungen am U1)
+        self._lock = threading.Lock()
+        self._page = None                  # (Kennung, HTML)
 
     # ---------- Seite ----------
     def page(self):
+        """Seite + Kennung (ETag) – das Plugin hält sie zwischen, solange sie sich nicht ändert."""
+        src = os.path.join(self.static, "orca-send.html")
+        stamp = os.path.getmtime(src)
+        if self._page and self._page[0] == stamp:
+            return self._page[1], self._page[2]
+        html, etag = self._build_page()
+        self._page = (stamp, html, etag)
+        return html, etag
+
+    def _build_page(self):
         with open(os.path.join(self.static, "orca-send.html"), encoding="utf-8") as f:
             html = f.read()
         img = ""
@@ -154,7 +171,8 @@ class OrcaSend:
                 with open(path, "rb") as f:
                     img = f"data:image/{name.rsplit('.', 1)[1]};base64," + base64.b64encode(f.read()).decode()
                 break
-        return html.replace("__HEAD_IMG__", img)
+        html = html.replace("__HEAD_IMG__", img)
+        return html, hashlib.sha1(html.encode()).hexdigest()[:16]
 
     # ---------- Prüfen ----------
     def printer(self, pid=None):
@@ -178,9 +196,23 @@ class OrcaSend:
         p = self.printer(body.get("printer"))
         if not p:
             raise ValueError("Kein Klipper-Drucker (U1) in PrintHub eingerichtet")
-        job = parse_job(body.get("head") or "", body.get("tail") or "")
+        t0 = time.time()
+        token = body.get("token") or ""
+        with self._lock:
+            cached = self._jobs.get(token)
+        if cached and not body.get("head"):
+            job = copy.deepcopy(cached[1])
+        elif body.get("head") or body.get("tail"):
+            job = parse_job(body.get("head") or "", body.get("tail") or "")
+            token = hashlib.sha1(((body.get("head") or "")[-4000:] + (body.get("tail") or "")[-4000:]).encode()).hexdigest()[:16]
+            with self._lock:
+                self._jobs[token] = (time.time(), copy.deepcopy(job))
+                for k in sorted(self._jobs, key=lambda k: self._jobs[k][0])[:-12]:
+                    self._jobs.pop(k, None)
+        else:
+            raise LookupError("neu")          # Plugin schickt dann den G-Code-Auszug erneut
         try:
-            spools = self.spoolman.spools(max_age=5)
+            spools = self.spoolman.spools(max_age=30)
         except Exception as e:
             raise ValueError(f"Spoolman nicht erreichbar: {e}")
         by_id = {s["id"]: s for s in spools}
@@ -201,7 +233,8 @@ class OrcaSend:
         printer = {"id": p.id, "name": p.name, "online": bool(p.online),
                    "state": st.get("state") or ("aus" if not p.online else ""),
                    "printing": bool(st.get("printing")), "job": st.get("job") or ""}
-        return {"printer": printer, "heads": heads, "job": job, "spools": stock,
+        log.debug("[%s] Orca-Prüfung in %.0f ms", p.id, (time.time() - t0) * 1000)
+        return {"token": token, "printer": printer, "heads": heads, "job": job, "spools": stock,
                 "mapping": {str(k): v for k, v in mapping.items()},
                 "auto_mapping": {str(k): v for k, v in auto.items()},
                 "prefs": self.prefs_for(p, body.get("prefs")),
@@ -256,8 +289,11 @@ class OrcaSend:
         """Aktuelle Einstellungen am U1 (Überwachung, Nachfüllen, Licht) – nur wenn er an ist."""
         if not p.online:
             return {}
+        c = self._dev.get(p.id)
+        if c and time.time() - c[0] < 120:
+            return c[1]
         try:
-            st = p._api("GET", "/printer/objects/query", params={"print_task_config": "", "defect_detection": ""}, timeout=5)
+            st = p._api("GET", "/printer/objects/query", params={"print_task_config": "", "defect_detection": ""}, timeout=3)
             st = (st or {}).get("status") or {}
         except Exception as e:
             log.debug("[%s] Einstellungen am U1 nicht gelesen: %s", p.id, e)
@@ -280,6 +316,7 @@ class OrcaSend:
                 out[k] = bool(sec["enable"]) and bool(dd.get("main_enable", True))
             if sec.get("sensitivity") in SEN2:
                 out[k + "_sen"] = sec["sensitivity"]
+        self._dev[p.id] = (time.time(), out)
         return out
 
     def prefs_for(self, p, raw=None):

@@ -34,6 +34,8 @@ class OrcaProxy:
         self.inbox_state = {}          # (pid, datei) -> (Zeit, Text) – für die Anzeige in der Warteschlange
         self.deliver_at = None         # Haken aus main: (pid-Drucker, Datei) -> (Zeitpunkt, Text) bei geplantem Start
         self.on_queued = None          # Haken aus main: Datei ist in der Warteschlange (Startzeit eintragen)
+        self.dropped = set()           # (pid, datei): in PrintHub aus der Warteschlange genommen
+        self.on_start_now = None       # Haken aus main: Planung einer Datei aufheben („Jetzt“)
         threading.Thread(target=self._cache_loop, daemon=True).start()
         threading.Thread(target=self._resume_pending, daemon=True).start()
 
@@ -125,6 +127,7 @@ class OrcaProxy:
     # ---------- Hochladen bei ausgeschaltetem Drucker ----------
     def accept_upload(self, p, filename, data, start, octo):
         fn = re.sub(r"[\\\\/]+", "_", os.path.basename(filename or "orca.gcode")).strip() or "orca.gcode"
+        self.dropped.discard((p.id, fn))
         path = os.path.join(self.inbox, f"{p.id}__{fn}")
         with open(path, "wb") as f:
             f.write(data)
@@ -155,10 +158,14 @@ class OrcaProxy:
 
     def _wait_and_deliver(self, p, fn, path, at):
         key = f"{p.id}:{fn}"
-        while time.time() < at:
-            if key not in (self.store.data.get("orca_pending") or {}):
+        while True:
+            e = (self.store.data.get("orca_pending") or {}).get(key)
+            if not e or (p.id, fn) in self.dropped:
                 return                        # zwischendurch entfernt
-            time.sleep(min(30, max(1, at - time.time())))
+            at = e.get("at", at)
+            if time.time() >= at:
+                break
+            time.sleep(min(5, max(1, at - time.time())))
         (self.store.data.get("orca_pending") or {}).pop(key, None)
         self._save()
         if not os.path.isfile(path):
@@ -166,6 +173,38 @@ class OrcaProxy:
             return
         self._state(p, fn, f"📥 Startzeit naht – {p.name} wird eingeschaltet")
         self._deliver(p, fn, path, True)
+
+    def inbox_action(self, pid, fn, action):
+        """Aktion aus der Warteschlange von PrintHub für eine angenommene Datei (noch nicht am Drucker)."""
+        p = self.printers.get(pid)
+        key = (pid, fn)
+        pend = self.store.data.get("orca_pending") or {}
+        if action == "cancel":
+            self.dropped.add(key)
+            self.want_start.discard(key)
+            pend.pop(f"{pid}:{fn}", None)
+            with self.lock:
+                if self.jobs.get(pid):
+                    self.jobs[pid] = [j for j in self.jobs[pid] if j[0] != fn]
+            path = os.path.join(self.inbox, f"{pid}__{fn}")
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            self.inbox_state.pop(key, None)
+            self._save()
+            log.info("[%s] Orca-Datei %s aus der Warteschlange genommen", pid, fn)
+            return "Entfernt ✓ – die Datei wird nicht an den Drucker geschickt"
+        if action == "jetzt":
+            e = pend.get(f"{pid}:{fn}")
+            if not e:
+                return "Wird bereits zugestellt …"
+            e["at"] = 0
+            self._save()
+            if self.on_start_now:
+                self.on_start_now(fn)
+            return f"{p.name if p else pid} wird jetzt eingeschaltet …"
+        raise ValueError("Bei Dateien, die noch nicht am Drucker sind, geht nur „Jetzt“ oder „Entfernen“")
 
     def _resume_pending(self):
         """Nach einem Neustart von PrintHub: geplante Dateien weiter abwarten."""
@@ -235,6 +274,9 @@ class OrcaProxy:
                 if not batch:
                     break
                 for fn_, path_, start_ in batch:
+                    if (p.id, fn_) in self.dropped:
+                        self.dropped.discard((p.id, fn_))
+                        continue
                     self._upload(p, fn_, path_, start_)
         except Exception as e:
             log.warning("[%s] Orca-Datei nicht zugestellt: %s", p.id, e)
