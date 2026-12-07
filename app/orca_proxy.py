@@ -76,7 +76,7 @@ class OrcaProxy:
         return p if p and p.type == "moonraker" else None
 
     def forward(self, p, method, path, query, headers, body):
-        h = {k: v for k, v in headers.items() if k.lower() not in HOP}
+        h = {k: v for k, v in headers.items() if k.lower() not in HOP and k.lower() != "x-api-key"}   # PrintHub-Schlüssel nicht weiterreichen
         h.update(p.headers)
         url = p.base + "/" + path.lstrip("/") + (("?" + query) if query else "")
         r = requests.request(method, url, headers=h, data=body, timeout=(5, 300), allow_redirects=False)

@@ -226,6 +226,10 @@ def _tg_status():
 telegram = Telegram(settings, TG_INBOX, _tg_status)
 power = Power(settings, printers, bambuddy, notifier, os.path.join(DATA_DIR, "nachtruhe", "zustand.json"))
 orca = OrcaProxy(printers, store, power, notifier, DATA_DIR)
+if not store.data.get("orca_key"):
+    store.data["orca_key"] = _secrets.token_hex(12)
+    with store.lock:
+        store._save()
 for _p in printers.values():
     _p.orca = orca
 kguard = KlipperGuard(printers, plate, power, notifier, store, nachtruhe, read_env, lambda: _plans(), lambda d: _plans_save(d),
@@ -617,7 +621,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         path = request.url.path
         # Stellvertreter für OrcaSlicer (/mr/<drucker>/…): Orca kann sich nicht anmelden → im Heimnetz frei
-        if path.startswith("/mr/") and not _is_external(request.client.host if request.client else ""):
+        # (unterwegs/Tailscale: mit dem API-Schlüssel aus den Einstellungen, in Orca beim Drucker eintragen)
+        if path.startswith("/mr/") and (not _is_external(request.client.host if request.client else "")
+                                        or request.headers.get("x-api-key") == store.data.get("orca_key")):
             return await call_next(request)
         if path in OPEN_PATHS or not _needs_pin(request) or request.headers.get("x-printhub-token") == INTERNAL_TOKEN:
             return await call_next(request)
@@ -3843,7 +3849,8 @@ async def api_printer_config(request):
                 d[k + "_set"] = bool(pc.get(k))
             out.append(d)
         running = [{"id": p.id, "online": p.online} for p in printers.values()]
-        return JSONResponse({"printers": out, "running": running, "missing": _missing_printers(), "path": CONFIG})
+        return JSONResponse({"printers": out, "running": running, "missing": _missing_printers(), "path": CONFIG,
+                             "orca_key": store.data.get("orca_key", "")})
     body = await request.json()
     try:
         c = await run_in_threadpool(_read_cfg)

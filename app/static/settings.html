@@ -1711,10 +1711,12 @@ async function plCheck() {
 
 // ---------- Drucker (config.yaml) ----------
 let PC = [];
+let PCK = "";
 async function pcLoad() {
   const d = await (await fetch("/api/printer-config")).json();
   if (d.error) return PH.toast(d.error, true);
   const run = new Map((d.running || []).map(r => [r.id, r])), mis = new Map((d.missing || []).map(m => [m.id, m]));
+  PCK = d.orca_key || "";
   PC = d.printers.map(p => ({plate_pose: false, chamber_auto: p.type !== "bambu", ...p, _old_id: p.id, _st: run.has(p.id) ? (run.get(p.id).online ? "on" : "off") : (mis.get(p.id) || {}).error || "nicht geladen"}));
   pcDraw();
 }
@@ -1741,7 +1743,8 @@ function pcDraw() {
           ${pcf(i, "camera_url", "Eigene Kamera", "z. B. go2rtc-Schnappschuss-URL (optional, sonst Druckerkamera)")}
           ${bambu ? "" : pcf(i, "light_pin", "Licht-Ausgang", "Klipper: z. B. caselight oder „led cavity_led“")}
           ${bambu || !p.id ? "" : `<div class="d small" style="padding:4px 0 8px">📥 <b>Adresse für OrcaSlicer</b> (Drucker kann aus sein – PrintHub nimmt Dateien an und schaltet ein):
-            <code style="user-select:all">${esc(location.protocol + "//" + location.host)}/mr/${esc(p.id)}</code></div>`}
+            <code style="user-select:all">${esc(location.protocol + "//" + location.host)}/mr/${esc(p.id)}</code>
+            ${PCK ? `<br>Unterwegs (Tailscale): in Orca zusätzlich als <b>API-Schlüssel</b> <code style="user-select:all">${esc(PCK)}</code>` : ""}</div>`}
           ${bambu ? "" : pcf(i, "api_key", "Moonraker-API-Schlüssel", p.api_key_set ? "gespeichert – leer = behalten" : "nur falls nötig", 'autocomplete="new-password"', "password")}
           ${pcf(i, "track_usage", "Verbrauch an Spoolman buchen", "Aus, wenn der Drucker selbst bucht (z. B. SpoolLink)", "", "check")}
           ${bambu ? "" : pcf(i, "auto_assign", "Spulen per RFID zuordnen", "Erkennt der Drucker eine Original-Rolle, sucht PrintHub die passende Spule im Lager", "", "check")}
