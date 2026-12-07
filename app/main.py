@@ -2877,7 +2877,7 @@ def _orca_start_now(fn):
 
 
 orca.on_start_now = _orca_start_now
-ORCA_PLUGIN_VERSION = "1.3.0"
+ORCA_PLUGIN_VERSION = "1.3.1"
 
 
 async def api_orca(request):

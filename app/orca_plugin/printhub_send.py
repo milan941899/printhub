@@ -18,6 +18,7 @@
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 import urllib.error
@@ -274,5 +275,8 @@ class PrintHubSendStep(orca.slicing.SlicingPipelineCapabilityBase):
 @orca.plugin
 class PrintHubSendPlugin(orca.base):
     def register_capabilities(self):
-        orca.request_permissions(threading=True, network=[PRINTHUB])
+        # Orca legt die fertige G-Code-Datei im Temp-Ordner ab (jedes Mal neuer Name) → einmal den Ordner freigeben,
+        # sonst fragt Orca bei jedem Senden nach (und verweigert das Lesen beim ersten Mal)
+        tmp = os.path.join(tempfile.gettempdir(), "*")
+        orca.request_permissions(threading=True, network=[PRINTHUB], fs_read=[tmp], fs_readwrite=[tmp])
         orca.register_capability(PrintHubSendStep)
