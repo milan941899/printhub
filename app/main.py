@@ -3693,6 +3693,7 @@ async def api_queue(request):
             return JSONResponse({"enabled": True, "items": [], "error": err})
     if kl:
         items += await run_in_threadpool(kguard.items)
+    items = orca.items() + items          # von Orca angenommen, Drucker fährt noch hoch
     try:
         summary = await run_in_threadpool(_queue_plan, items)
     except Exception as e:

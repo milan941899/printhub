@@ -31,6 +31,7 @@ class OrcaProxy:
         self.lock = threading.Lock()
         self.jobs = {}                 # pid -> laufender Einschalt-/Hochlade-Vorgang
         self.want_start = set()        # (pid, datei): Orca hat nach dem Hochladen „drucken“ geschickt
+        self.inbox_state = {}          # (pid, datei) -> (Zeit, Text) – für die Anzeige in der Warteschlange
         threading.Thread(target=self._cache_loop, daemon=True).start()
 
     # ---------- Zwischenspeicher der Kopf-Belegung (übersteht Neustarts) ----------
@@ -125,11 +126,29 @@ class OrcaProxy:
         with open(path, "wb") as f:
             f.write(data)
         log.info("[%s] Orca-Datei angenommen (%s, %.1f MB, drucken=%s) – Drucker ist aus", p.id, fn, len(data) / 1e6, start)
+        self._state(p, fn, f"📥 angenommen – {p.name} wird eingeschaltet")
         threading.Thread(target=self._deliver, args=(p, fn, path, start), daemon=True).start()
         if octo:
             return {"done": True, "files": {"local": {"name": fn, "origin": "local"}}}
         return {"result": {"item": {"path": fn, "root": "gcodes"}, "print_started": False,
                            "print_queued": bool(start), "action": "create_file"}}
+
+    def _state(self, p, fn, text):
+        if text:
+            old = self.inbox_state.get((p.id, fn))
+            self.inbox_state[(p.id, fn)] = (old[0] if old else time.time(), text)
+        else:
+            self.inbox_state.pop((p.id, fn), None)
+
+    def items(self):
+        """Angenommene, aber noch nicht hochgeladene Dateien – für die Warteschlange in PrintHub."""
+        out = []
+        for (pid, fn), (since, text) in sorted(self.inbox_state.items(), key=lambda x: x[1][0]):
+            p = self.printers.get(pid)
+            out.append({"id": f"inbox:{pid}:{fn}", "src": "moonraker", "status": "inbox", "name": re.sub(r"\.gcode$", "", fn),
+                        "filename": fn, "printer": p.name if p else pid, "pid": pid, "waiting": text, "since": since,
+                        "start": (pid, fn) in self.want_start})
+        return out
 
     def request_start(self, p, fn):
         """Orca schickt nach dem Hochladen /printer/print/start – bei ausgeschaltetem Drucker vormerken."""
@@ -156,6 +175,9 @@ class OrcaProxy:
                     raise RuntimeError(f"Einschalten nicht möglich: {e}")
             end = time.time() + 360
             while time.time() < end and not self._ready(p):
+                for k in [k for k in self.inbox_state if k[0] == p.id]:
+                    self.inbox_state[k] = (self.inbox_state[k][0], f"⏳ {p.name} fährt hoch …" if p.online else
+                                           f"📥 angenommen – {p.name} wird eingeschaltet")
                 time.sleep(5)
             if not self._ready(p):
                 raise RuntimeError("nach 6 Minuten noch nicht bereit")
@@ -170,6 +192,8 @@ class OrcaProxy:
                     self._upload(p, fn_, path_, start_)
         except Exception as e:
             log.warning("[%s] Orca-Datei nicht zugestellt: %s", p.id, e)
+            for k in [k for k in self.inbox_state if k[0] == p.id]:
+                self.inbox_state[k] = (self.inbox_state[k][0], f"⚠ nicht zugestellt: {e}"[:120])
             self._notify(p, f"{p.name}: Datei von Orca nicht zugestellt ⚠", f"„{fn}“: {e}. Die Datei liegt in PrintHub "
                          f"(orca-eingang) – nach dem Einschalten in Orca nochmal senden.", prio="high")
         finally:
@@ -186,10 +210,12 @@ class OrcaProxy:
             return False
 
     def _upload(self, p, fn, path, start):
+        self._state(p, fn, "⬆ wird auf den Drucker geladen …")
         with open(path, "rb") as f:
             r = requests.post(p.base + "/server/files/upload", headers=p.headers,
                               files={"file": (fn, f, "application/octet-stream")}, data={"root": "gcodes"}, timeout=300)
         r.raise_for_status()
+        self._state(p, fn, None)
         log.info("[%s] Orca-Datei hochgeladen: %s", p.id, fn)
         if (p.id, fn) in self.want_start:
             self.want_start.discard((p.id, fn))
