@@ -138,6 +138,7 @@ class OrcaSend:
         self.printers, self.store, self.spoolman = printers, store, spoolman
         self.assign, self.default_pid = assign, default_pid
         self.data_dir, self.static = data_dir, static_dir
+        self.plan_preview = None           # aus main: Planung prüfen (Druckfenster, Zeiten)
 
     # ---------- Seite ----------
     def page(self):
@@ -440,7 +441,17 @@ class OrcaSend:
                 mapping[str(int(k))] = int(v)
             except (TypeError, ValueError):
                 pass
-        jobs[fn] = {"t": now, "printer": pid, "prefs": prefs, "mapping": mapping, "warnings": body.get("warnings") or []}
+        plan = body.get("plan") if isinstance(body.get("plan"), dict) else {}
+        plan = {"mode": plan.get("mode") if plan.get("mode") in ("now", "at", "end", "window") else "now",
+                "time": str(plan.get("time") or "")[:20]}
+        try:
+            secs = int(float(body.get("seconds") or 0))
+        except (TypeError, ValueError):
+            secs = 0
+        if plan["mode"] != "now" and self.plan_preview:
+            self.plan_preview({"plan": plan, "seconds": secs})          # wirft bei ungültiger Zeit
+        jobs[fn] = {"t": now, "printer": pid, "prefs": prefs, "mapping": mapping, "plan": plan, "seconds": secs,
+                    "warnings": body.get("warnings") or []}
         if pid:
             self.store.data.setdefault("orca_prefs", {})[pid] = prefs
         with self.store.lock:

@@ -68,6 +68,10 @@ select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid 
 .seg{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
 .seg button{padding:12px 8px;display:flex;flex-direction:column;align-items:center;gap:4px}
 .seg button.on{border-color:var(--green);box-shadow:0 0 0 1px var(--green) inset;color:var(--green)}
+.plan{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;justify-content:center;margin-top:14px;font-size:13.5px}
+.plan input{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:4px 8px;color-scheme:inherit}
+#p_txt{width:100%;text-align:center;font-size:12.5px;color:var(--muted)}
+#p_txt.warn{color:var(--warn)}
 .sec{font-size:11px;letter-spacing:.12em;color:var(--muted);margin:14px 0 2px}
 #warnbox{margin-top:12px;background:var(--bad-bg);color:var(--bad);border-radius:10px;padding:8px 12px;font-size:13px;display:none}
 .go{display:flex;justify-content:center;margin-top:16px}
@@ -116,6 +120,10 @@ select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid 
   <span class="right"><span class="val" id="v_ch"></span>Abluft<button class="more" id="m_ch" title="Abluft">···</button></span>
 </div>
 <div id="warnbox"></div>
+<div class="plan"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg> Start
+  <select id="p_mode"><option value="now">sofort</option><option value="at">um …</option><option value="end">fertig bis …</option><option value="window">im nächsten Druckfenster</option></select>
+  <input type="datetime-local" id="p_time" style="display:none">
+  <div id="p_txt"></div></div>
 <div class="go"><button id="send">An PrintHub senden</button></div>
 <button id="cancel">Abbrechen</button>
 
@@ -220,8 +228,8 @@ function show(d) {
   wb.style.display = probs.length ? "block" : "none";
   wb.innerHTML = probs.map(f => `Kopf ${f.head + 1}: ${esc(problem(f))}`).join("<br>");
   const s = $("send");
-  s.textContent = probs.length ? "Trotzdem senden" : "An PrintHub senden";
   s.classList.toggle("warn", probs.length > 0);
+  sendLabel();
   $("auto").style.display = used.some(f => f.suggest && f.suggest.length) ? "" : "none";
 }
 function problem(f) {
@@ -300,6 +308,33 @@ $("auto").onclick = async () => {
   refresh();
 };
 function prefs() { return PREFS || {}; }
+let PLAN = {mode: "now", time: ""}, PLAN_OK = true;
+function isoLocal(d) { const z = n => String(n).padStart(2, "0"); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`; }
+function defaultTime(mode) {
+  const d = new Date();
+  if (mode === "end") { d.setDate(d.getDate() + (d.getHours() >= 5 ? 1 : 0)); d.setHours(7, 0, 0, 0); }
+  else { d.setHours(d.getHours() + 1, 0, 0, 0); }
+  return isoLocal(d);
+}
+async function planCheck() {
+  const t = $("p_txt"); t.classList.remove("warn");
+  $("p_time").style.display = ["at", "end"].includes(PLAN.mode) ? "" : "none";
+  sendLabel();
+  if (PLAN.mode === "now") { t.textContent = ""; PLAN_OK = true; return; }
+  if (!bridge && !D.printer.id) return;
+  try {
+    const r = await api("plan", {plan: PLAN, seconds: D.job.seconds || 0});
+    t.textContent = r.text + (r.warning ? " – " + r.warning : "") + (D.printer.online ? "" : ` · ${D.printer.name} wird kurz vorher eingeschaltet`);
+    t.classList.toggle("warn", !!r.warning); PLAN_OK = true;
+  } catch (e) { t.textContent = e.message; t.classList.add("warn"); PLAN_OK = false; }
+}
+function sendLabel() {
+  const probs = D ? D.job.filaments.filter(f => f.used && !["ok", "unknown"].includes(f.status)).length : 0;
+  $("send").textContent = (PLAN.mode === "now" ? "" : "Planen & ") + (probs ? "trotzdem senden" : "an PrintHub senden");
+  $("send").textContent = $("send").textContent[0].toUpperCase() + $("send").textContent.slice(1);
+}
+$("p_mode").onchange = e => { PLAN.mode = e.target.value; if (["at", "end"].includes(PLAN.mode)) { PLAN.time = defaultTime(PLAN.mode); $("p_time").value = PLAN.time; } planCheck(); };
+$("p_time").onchange = e => { PLAN.time = e.target.value; planCheck(); };
 function usedHeads() { return D ? D.job.filaments.filter(f => f.used).map(f => f.head).sort() : []; }
 function drawOpts() {
   const P = PREFS;
@@ -383,7 +418,9 @@ function openHead(fid) {
 $("automap").onclick = () => { MAP = Object.assign({}, MAP, D.auto_mapping || {}); refresh(); };
 $("send").onclick = () => {
   const warnings = D ? D.job.filaments.filter(f => f.used && !["ok", "unknown"].includes(f.status)).map(f => `Kopf ${f.head + 1}: ${problem(f)}`) : [];
-  if (bridge) { busy(true); bridge.postMessage({action: "send", prefs: prefs(), mapping: MAP, warnings, printer: D && D.printer.id}); }
+  if (!PLAN_OK) return toast("Startzeit prüfen");
+  if (bridge) { busy(true); bridge.postMessage({action: "send", prefs: prefs(), mapping: MAP, warnings, printer: D && D.printer.id,
+                                                plan: PLAN, seconds: D ? D.job.seconds || 0 : 0}); }
   else toast("Vorschau – in Orca würde jetzt gesendet");
 };
 $("cancel").onclick = () => bridge ? bridge.postMessage({action: "cancel"}) : toast("Vorschau – Abbrechen");

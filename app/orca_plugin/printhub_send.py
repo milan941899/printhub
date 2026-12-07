@@ -143,18 +143,19 @@ class SendWindow:
         try:
             if act == "api":
                 path = str(m.get("path") or "")
-                if path not in ("assign", "check", "job"):
+                if path not in ("assign", "check", "job", "plan"):
                     raise RuntimeError("unbekannte Aktion")
                 self.post({"kind": "api", "id": m.get("id"), "ok": True, "data": self.hub.call(path, m.get("body") or {})})
             elif act == "refresh":
                 self.post({"kind": "data", "data": self.check(m.get("mapping"))})
             elif act == "send":
                 prefs = m.get("prefs") or {}
-                if prefs.get("leveling") and prefs.get("mesh") == "full":
-                    full_bed(self.gcode_path)
                 self.hub.call("job", {"filename": self.filename, "printer": m.get("printer") or "",
                                       "prefs": prefs, "mapping": m.get("mapping") or {},
+                                      "plan": m.get("plan") or {}, "seconds": m.get("seconds") or 0,
                                       "warnings": m.get("warnings") or []})
+                if prefs.get("leveling") and prefs.get("mesh") == "full":
+                    full_bed(self.gcode_path)
                 self.result = "send"
                 self.done.set()
         except Exception as e:

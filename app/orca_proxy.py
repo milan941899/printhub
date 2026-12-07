@@ -32,7 +32,10 @@ class OrcaProxy:
         self.jobs = {}                 # pid -> laufender Einschalt-/Hochlade-Vorgang
         self.want_start = set()        # (pid, datei): Orca hat nach dem Hochladen „drucken“ geschickt
         self.inbox_state = {}          # (pid, datei) -> (Zeit, Text) – für die Anzeige in der Warteschlange
+        self.deliver_at = None         # Haken aus main: (pid-Drucker, Datei) -> (Zeitpunkt, Text) bei geplantem Start
+        self.on_queued = None          # Haken aus main: Datei ist in der Warteschlange (Startzeit eintragen)
         threading.Thread(target=self._cache_loop, daemon=True).start()
+        threading.Thread(target=self._resume_pending, daemon=True).start()
 
     # ---------- Zwischenspeicher der Kopf-Belegung (übersteht Neustarts) ----------
     def _cache(self, pid):
@@ -126,12 +129,55 @@ class OrcaProxy:
         with open(path, "wb") as f:
             f.write(data)
         log.info("[%s] Orca-Datei angenommen (%s, %.1f MB, drucken=%s) – Drucker ist aus", p.id, fn, len(data) / 1e6, start)
-        self._state(p, fn, f"📥 angenommen – {p.name} wird eingeschaltet")
-        threading.Thread(target=self._deliver, args=(p, fn, path, start), daemon=True).start()
+        plan = None
+        try:
+            plan = self.deliver_at(p, fn) if self.deliver_at else None
+        except Exception as e:
+            log.warning("[%s] Planung für %s: %s", p.id, fn, e)
+        if plan and plan[0] > time.time() + 60:
+            self._schedule(p, fn, path, plan[0], plan[1])
+        else:
+            self._state(p, fn, f"📥 angenommen – {p.name} wird eingeschaltet")
+            threading.Thread(target=self._deliver, args=(p, fn, path, start or bool(plan)), daemon=True).start()
         if octo:
             return {"done": True, "files": {"local": {"name": fn, "origin": "local"}}}
         return {"result": {"item": {"path": fn, "root": "gcodes"}, "print_started": False,
                            "print_queued": bool(start), "action": "create_file"}}
+
+    # ---------- geplanter Start: erst kurz vorher einschalten ----------
+    def _schedule(self, p, fn, path, at, text):
+        pend = self.store.data.setdefault("orca_pending", {})
+        pend[f"{p.id}:{fn}"] = {"pid": p.id, "fn": fn, "path": path, "at": at, "text": text}
+        self._save()
+        self._state(p, fn, f"🕒 geplant – {text}")
+        self._notify(p, f"{p.name}: Druck geplant 🕒", f"„{fn}“ – {text}. {p.name} wird kurz vorher eingeschaltet.")
+        threading.Thread(target=self._wait_and_deliver, args=(p, fn, path, at), daemon=True).start()
+
+    def _wait_and_deliver(self, p, fn, path, at):
+        key = f"{p.id}:{fn}"
+        while time.time() < at:
+            if key not in (self.store.data.get("orca_pending") or {}):
+                return                        # zwischendurch entfernt
+            time.sleep(min(30, max(1, at - time.time())))
+        (self.store.data.get("orca_pending") or {}).pop(key, None)
+        self._save()
+        if not os.path.isfile(path):
+            self._state(p, fn, None)
+            return
+        self._state(p, fn, f"📥 Startzeit naht – {p.name} wird eingeschaltet")
+        self._deliver(p, fn, path, True)
+
+    def _resume_pending(self):
+        """Nach einem Neustart von PrintHub: geplante Dateien weiter abwarten."""
+        time.sleep(10)
+        for key, e in list((self.store.data.get("orca_pending") or {}).items()):
+            p = self.printers.get(e.get("pid"))
+            if not p or not os.path.isfile(e.get("path") or ""):
+                (self.store.data.get("orca_pending") or {}).pop(key, None)
+                continue
+            self._state(p, e["fn"], f"🕒 geplant – {e.get('text', '')}")
+            threading.Thread(target=self._wait_and_deliver, args=(p, e["fn"], e["path"], e["at"]), daemon=True).start()
+        self._save()
 
     def _state(self, p, fn, text):
         if text:
@@ -221,13 +267,23 @@ class OrcaProxy:
             self.want_start.discard((p.id, fn))
             start = True
         if start:
-            p.queue_add([fn])
+            res = p.queue_add([fn])
+            if self.on_queued:
+                try:
+                    jobs = (res or {}).get("queued_jobs") or []
+                    jid = next((j.get("job_id") for j in reversed(jobs) if os.path.basename(j.get("filename") or "") == fn), None)
+                    planned = self.on_queued(p, fn, jid)
+                    if planned:
+                        start = "plan"
+                except Exception as e:
+                    log.warning("[%s] Startzeit für %s nicht eingetragen: %s", p.id, fn, e)
         try:
             os.remove(path)
         except OSError:
             pass
         self._notify(p, f"{p.name}: Datei ist am Drucker ✓",
-                     f"„{fn}“ " + ("liegt in der Warteschlange – der Druckwächter startet den Druck." if start
+                     f"„{fn}“ " + ("liegt in der Warteschlange – der Druckwächter startet zur geplanten Zeit." if start == "plan"
+                                   else "liegt in der Warteschlange – der Druckwächter startet den Druck." if start
                                    else "wurde hochgeladen (nur hochladen, kein Start)."))
 
     def _notify(self, p, title, text, prio="default"):

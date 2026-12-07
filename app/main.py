@@ -2690,6 +2690,15 @@ async def _mr_handle(request, pid, path):
                     fn = (b.get("params") or {}).get("filename") or b.get("filename") or ""
                 except Exception:
                     fn = ""
+            oj = _orca_job(fn)
+            if oj and ((oj.get("plan") or {}).get("mode") or "now") != "now":
+                # geplant: nicht jetzt starten, sondern Warteschlange + Startzeit (falls nicht schon beim Hochladen passiert)
+                try:
+                    if not oj.get("queued"):
+                        await run_in_threadpool(_orca_queue_planned, p, fn)
+                except Exception as e:
+                    return JSONResponse({"error": {"code": 400, "message": f"PrintHub: Planen fehlgeschlagen: {e}"}}, status_code=400)
+                return JSONResponse({"result": "ok"})
             try:
                 await run_in_threadpool(orca_send.apply_prefs, p, fn)
             except Exception as e:
@@ -2700,6 +2709,17 @@ async def _mr_handle(request, pid, path):
             status, hdrs, content = await run_in_threadpool(orca.forward, p, request.method, path, q, dict(request.headers), body)
         except Exception as e:
             return JSONResponse({"error": {"code": 502, "message": f"{p.name} antwortet nicht: {e}"}}, status_code=502)
+        if request.method == "POST" and path.strip("/") in ("server/files/upload", "api/files/local") and status < 300:
+            # im Sendefenster geplant → gleich in die Warteschlange (auch bei „nur hochladen“)
+            try:
+                js = json.loads(content or b"{}")
+                fn = ((js.get("result") or js).get("item") or {}).get("path") or \
+                     (((js.get("files") or {}).get("local") or {}).get("name")) or ""
+                oj = _orca_job(fn)
+                if fn and oj and ((oj.get("plan") or {}).get("mode") or "now") != "now" and not oj.get("queued"):
+                    await run_in_threadpool(_orca_queue_planned, p, fn)
+            except Exception as e:
+                log.warning("[%s] Geplante Orca-Datei nicht eingereiht: %s", p.id, e)
         return Response(content, status_code=status, headers=hdrs)
     clean = path.strip("/")
     if request.method == "POST" and clean in ("server/files/upload", "api/files/local"):
@@ -2747,7 +2767,104 @@ def _chamber_for(p, materials):
 
 
 orca_send.chamber_target_for = _chamber_for
-ORCA_PLUGIN_VERSION = "1.1.0"
+
+
+# ---------- Planen aus dem Orca-Sendefenster ----------
+ORCA_DELIVER_EARLY = 15 * 60        # so lange vor dem geplanten Start wird ein ausgeschalteter U1 eingeschaltet
+
+
+def _orca_when(plan, secs):
+    """Geplanter Start (naive Ortszeit) + Texte. plan = {"mode": "now"|"at"|"end"|"window", "time": …, "force": bool}."""
+    mode = (plan or {}).get("mode") or "now"
+    if mode == "now":
+        return None, "", ""
+    win, tz = _wcfg()
+    now = _local_now(tz)
+    secs = int(secs or 0)
+    if mode == "window":
+        if not secs:
+            raise ValueError("Druckdauer unbekannt – „nächstes Druckfenster“ geht nur mit bekannter Dauer")
+        when = win.fruehester_start(now, secs)
+        if when is None:
+            raise ValueError("Der Druck ist länger als jedes Druckfenster")
+    else:
+        when = _parse_when(plan.get("time"), now)
+        if mode == "end":
+            if not secs:
+                raise ValueError("Druckdauer unbekannt – „Fertig bis“ geht nur mit bekannter Dauer")
+            when = sched.plan_start_for_end(win, when, secs)
+    if when < now - _td(minutes=1):
+        raise ValueError(f"Start {when:%d.%m. %H:%M} liegt in der Vergangenheit")
+    end = when + _td(seconds=secs)
+    txt = f"Start {sched.wann(when, now)}" + (f" → fertig {sched.wann(end, now)}" if secs else "")
+    warn = ""
+    if secs and mode != "window" and not win.im_fenster(when, secs):
+        warn = (f"Liegt außerhalb des Druckfensters ({_fenster_text(win, when)}, {win.puffer} min Puffer) – "
+                f"der Druckwächter würde sonst warten.")
+    return when, txt, warn
+
+
+def _orca_plan_preview(body):
+    when, txt, warn = _orca_when(body.get("plan") or {}, body.get("seconds"))
+    return {"ok": True, "text": txt or "Start sofort", "warning": warn, "planned": when is not None}
+
+
+def _orca_epoch(when):
+    _, tz = _wcfg()
+    return (when.replace(tzinfo=tz) if tz else when.astimezone()).timestamp()
+
+
+def _orca_job(fn):
+    return (store.data.get("orca_jobs") or {}).get(os.path.basename(fn or ""))
+
+
+def _orca_deliver_at(p, fn):
+    """Datei bei ausgeschaltetem U1: erst kurz vor dem geplanten Start einschalten (Rückgabe: Zeitpunkt oder None)."""
+    job = _orca_job(fn)
+    if not job or ((job.get("plan") or {}).get("mode") or "now") == "now":
+        return None
+    try:
+        when, txt, _ = _orca_when(job["plan"], job.get("seconds"))
+    except ValueError:
+        return None
+    return (_orca_epoch(when) - ORCA_DELIVER_EARLY, txt) if when else None
+
+
+def _orca_queued(p, fn, job_id):
+    """Datei liegt in der Warteschlange des U1 → geplanten Start eintragen (der Druckwächter startet dann)."""
+    job = _orca_job(fn)
+    if not job or ((job.get("plan") or {}).get("mode") or "now") == "now" or not job_id:
+        return None
+    when, txt, warn = _orca_when(job["plan"], job.get("seconds"))
+    if not when:
+        return None
+    qid = f"{p.id}:{job_id}"
+    utc = _dt.fromtimestamp(_orca_epoch(when), _tz.utc)
+    pl = _plans()
+    pl[qid] = {"when": utc.strftime("%Y-%m-%dT%H:%M:%SZ"), "force": bool(warn), "by": "Orca", "time": time.time()}
+    _plans_save(pl)
+    job["queued"] = qid
+    with store.lock:
+        store._save()
+    _qlog(qid, os.path.basename(fn), f"geplant aus Orca: {txt}")
+    log.info("[%s] %s geplant: %s", p.id, fn, txt)
+    return txt
+
+
+def _orca_queue_planned(p, fn):
+    """U1 ist an, Orca hat hochgeladen: geplante Datei in die Warteschlange statt sofort zu starten."""
+    res = p.queue_add([fn])
+    jobs = (res or {}).get("queued_jobs") or []
+    jid = next((j.get("job_id") for j in reversed(jobs) if os.path.basename(j.get("filename") or "") == os.path.basename(fn)), None)
+    txt = _orca_queued(p, fn, jid)
+    notifier.send("queue_add", f"{p.name}: Druck geplant 🕒", f"„{fn}“ – {txt or 'in der Warteschlange'}", "clock", "default")
+    return txt
+
+
+orca_send.plan_preview = _orca_plan_preview
+orca.deliver_at = _orca_deliver_at
+orca.on_queued = _orca_queued
+ORCA_PLUGIN_VERSION = "1.2.0"
 
 
 async def api_orca(request):
@@ -2762,7 +2879,8 @@ async def api_orca(request):
         if act == "plugin.py":
             return await api_orca_plugin(request)
         body = await request.json() if request.method == "POST" else {}
-        fn = {"check": orca_send.check, "assign": orca_send.do_assign, "job": orca_send.remember_job}.get(act)
+        fn = {"check": orca_send.check, "assign": orca_send.do_assign, "job": orca_send.remember_job,
+              "plan": orca_send.plan_preview}.get(act)
         if not fn:
             return JSONResponse({"error": "unbekannt"}, status_code=404)
         return JSONResponse(await run_in_threadpool(fn, body))
