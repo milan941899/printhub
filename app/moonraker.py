@@ -614,7 +614,10 @@ class MoonrakerPrinter(BasePrinter):
                 sl = next((x for x in self.slots() if x["key"] == f"T{n}"), {})
             except Exception:
                 sl = {}
-            if not sl.get("rfid"):
+            # Rolle mit Snapmaker-Chip: Werte vom Chip lassen. Aber nur, wenn die zugewiesene Rolle auch eine
+            # Snapmaker-Rolle ist – sonst ist die Chip-Angabe veraltet (z. B. U1 aus, Rolle inzwischen getauscht).
+            chip = sl.get("rfid") and "snapmaker" in (spool.get("vendor") or "").lower()
+            if not chip:
                 try:
                     cmds.append(self._filament_cfg_cmd(n, spool))
                 except ValueError as e:
