@@ -13,7 +13,14 @@
 html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 body{padding:22px 26px 14px}
 button{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--border);border-radius:9px;padding:8px 16px;cursor:pointer}
-button:hover{filter:brightness(1.12)}
+html body button{background:var(--panel2)!important;color:var(--text)!important;border:1px solid var(--border)!important}
+html body button:hover{filter:brightness(1.12)}
+html body #send{background:var(--green)!important;color:#fff!important;border:0!important}
+html body #send.warn{background:#c98a2b!important}
+html body #cancel,html body .hsel{background:none!important;border:0!important}
+html body #cancel{color:var(--muted)!important}
+html body .sug{background:var(--ok-bg)!important;color:var(--ok)!important;border:0!important}
+html body .seg button.on{border-color:var(--green)!important;color:var(--green)!important}
 .muted{color:var(--muted)}
 svg.i{width:16px;height:16px;vertical-align:-3px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 header{display:flex;gap:18px;align-items:center}
@@ -90,7 +97,7 @@ select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid 
 .sp .t{min-width:0}.sp .t div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .grp{font-size:11px;letter-spacing:.12em;color:var(--muted);margin:14px 0 0}
 #big{max-width:100%;max-height:70vh;display:block;margin:auto;border-radius:12px;background:var(--panel2)}
-#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:8px 14px;display:none;z-index:9}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);max-width:80%;text-align:center;background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:8px 14px;display:none;z-index:9}
 #refresh.spin svg{animation:sp 1s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}
 .skel{height:300px;border-radius:16px;background:linear-gradient(90deg,var(--panel) 0%,var(--panel2) 50%,var(--panel) 100%);background-size:200% 100%;animation:sk 1.2s ease-in-out infinite}
 @keyframes sk{to{background-position:-200% 0}}

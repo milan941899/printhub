@@ -619,7 +619,9 @@ class MoonrakerPrinter(BasePrinter):
             chip = sl.get("rfid") and "snapmaker" in (spool.get("vendor") or "").lower()
             if not chip:
                 try:
-                    cmds.append(self._filament_cfg_cmd(n, spool))
+                    c = self._filament_cfg_cmd(n, spool)
+                    # Der U1 hält noch die Angaben einer Chip-Rolle („official“) und lehnt Änderungen sonst ab
+                    cmds.append(c + " FORCE=1" if sl.get("rfid") else c)
                 except ValueError as e:
                     log.info("[%s] Kopf %s: %s", self.id, key, e)
         if not self.online:
@@ -650,6 +652,14 @@ class MoonrakerPrinter(BasePrinter):
         except requests.exceptions.ConnectionError:
             pend[n] = cmds
             return f"{self.name} nicht erreichbar – der Kopf wird eingestellt, sobald er wieder da ist"
+        except requests.exceptions.HTTPError as e:
+            msg = ""
+            try:
+                msg = (e.response.json().get("error") or {}).get("message") or ""
+            except Exception:
+                pass
+            log.warning("[%s] Kopf %s am Drucker nicht gesetzt: %s", self.id, key, msg or e)
+            return "Zugewiesen ✓ – am U1 nicht übernommen" + (f" ({msg.split(']')[-1].strip()[:80]})" if msg else "")
         return None
 
     def _script(self, cmd):

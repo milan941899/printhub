@@ -231,7 +231,8 @@ class OrcaSend:
             f.update(self._judge(f, heads, stock))
         st = p.status() if p.online else {}
         printer = {"id": p.id, "name": p.name, "online": bool(p.online),
-                   "state": st.get("state") or ("aus" if not p.online else ""),
+                   "state": ("aus" if not p.online else "druckt" if st.get("printing") else
+                             "pausiert" if st.get("paused") else "Bereit"),
                    "printing": bool(st.get("printing")), "job": st.get("job") or ""}
         log.debug("[%s] Orca-Prüfung in %.0f ms", p.id, (time.time() - t0) * 1000)
         return {"token": token, "printer": printer, "heads": heads, "job": job, "spools": stock,
@@ -454,12 +455,23 @@ class OrcaSend:
             raise ValueError("Kopf unbekannt")
         sid = body.get("spool_id")
         sid = int(sid) if sid not in (None, "", 0) else None
-        warn = self.assign(p, key, sid)
-        try:
-            self.spoolman.invalidate()
-        except Exception:
-            pass
-        return {"ok": True, "warning": warn}
+        res = {}
+
+        def run():
+            try:
+                res["warn"] = self.assign(p, key, sid)
+            except Exception as e:
+                res["warn"] = f"Zuweisen: {e}"
+            try:
+                self.spoolman.invalidate()
+            except Exception:
+                pass
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        t.join(2.5)          # Spoolman/U1 können dauern – das Fenster wartet nicht länger
+        if t.is_alive():
+            return {"ok": True, "warning": ""}
+        return {"ok": True, "warning": res.get("warn") or ""}
 
     def remember_job(self, body):
         """Auswahl aus dem Sendefenster merken (Dateiname → Optionen). Wird in Stufe 2 vor dem Start angewendet."""
