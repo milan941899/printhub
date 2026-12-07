@@ -189,7 +189,19 @@ function lum(hex) { if (!/^#[0-9a-f]{6}$/i.test(hex || "")) return 0; const n = 
 function toast(t) { const e = $("toast"); e.textContent = t; e.style.display = "block"; clearTimeout(e._t); e._t = setTimeout(() => e.style.display = "none", 4500); }
 function busy(on) { $("busy").style.display = on ? "block" : "none"; }
 
+function spoolArt(color, state) {
+  const ring = {ok: "#22b99b", unknown: "#7a8a95", short: "#e5a297", mismatch: "#e5a297", nohead: "#e5a297", none: "#f0c674"}[state] || "#5f6b74";
+  const c = color || "#3a444c";
+  return `<svg viewBox="0 0 120 150" height="140" aria-hidden="true">
+    <ellipse cx="60" cy="75" rx="46" ry="46" fill="#1b2025" stroke="${ring}" stroke-width="3"/>
+    <circle cx="60" cy="75" r="38" fill="${c}"/>
+    ${[0,1,2,3,4].map(i => `<circle cx="60" cy="75" r="${36 - i * 4}" fill="none" stroke="rgba(0,0,0,.18)" stroke-width="1"/>`).join("")}
+    <circle cx="60" cy="75" r="15" fill="#2a3239" stroke="#5f6b74" stroke-width="2"/>
+    <circle cx="60" cy="75" r="5" fill="#1b2025"/>
+  </svg>`;
+}
 function headArt(color, state) {
+  if (D && D.kind && D.kind !== "moonraker") return spoolArt(color, state);
   if (HEAD_IMG) return `<div class="hw"><div class="fil" style="background:${color || "var(--border)"}"></div><img src="${HEAD_IMG}" alt=""></div>`;
   const ring = {ok: "#22b99b", unknown: "#7a8a95", short: "#e5a297", mismatch: "#e5a297", nohead: "#e5a297", none: "#f0c674"}[state] || "#5f6b74";
   return `<svg viewBox="0 0 120 150" height="146" aria-hidden="true">
@@ -303,8 +315,11 @@ function show(d) {
   MAP = Object.assign({}, d.mapping || {});
   if (!PREFS) PREFS = Object.assign({}, d.prefs || {leveling: true, mesh: "model", flow: false, flow_heads: [0, 1, 2, 3], timelapse: false});
   drawOpts();
-  $("p_after").hidden = !p.printing;
-  const canPre = !!d.job.bed_temp && d.printer && D.printer;
+  const u1 = !d.kind || d.kind === "moonraker";
+  ["m_level", "m_flow", "m_ch", "prefsbtn"].forEach(id => { if ($(id)) $(id).style.display = u1 ? "" : "none"; });
+  $("v_ch").parentElement.style.display = u1 ? "" : "none";
+  $("p_after").hidden = !p.printing || !u1;
+  const canPre = u1 && !!d.job.bed_temp;
   $("p_pre_w").style.display = canPre ? "inline-flex" : "none";
   if (!PREFS._preInit) { PREFS.preheat = canPre ? d.preheat_suggest || 0 : 0; PREFS._preInit = true; }   // je Auftrag: ABS & Co. → 20 min
   PREFS.preheat_bed = d.job.bed_temp || 0;
@@ -316,12 +331,13 @@ function show(d) {
   const probs = used.filter(f => !["ok", "unknown"].includes(f.status));
   const wb = $("warnbox");
   wb.style.display = probs.length ? "block" : "none";
-  wb.innerHTML = probs.map(f => `Kopf ${f.head + 1}: ${esc(problem(f))}`).join("<br>");
+  wb.innerHTML = probs.map(f => `${hl(f)}: ${esc(problem(f))}`).join("<br>");
   const s = $("send");
   s.classList.toggle("warn", probs.length > 0);
   sendLabel();
   $("auto").style.display = used.some(f => f.suggest && f.suggest.length) ? "" : "none";
 }
+function hl(f) { const h = D && D.heads && D.heads[f.head]; return h ? h.label : "Kopf " + (f.head + 1); }
 function problem(f) {
   return {short: `Rolle reicht nicht – es fehlen ${fmtG(f.missing)}`, none: "keine Rolle zugewiesen", mismatch: f.note || "anderes Material im Kopf",
           nohead: f.note || "Kopf gibt es nicht"}[f.status] || "";
@@ -515,7 +531,7 @@ $("prefsbtn").onclick = () => {
 };
 function openHead(fid) {
   const f = D.job.filaments.find(x => x.id === fid);
-  dlg(`Filament ${fid + 1} (${f.type || "?"}) – Kopf wählen`, `${fmtG(f.grams)} benötigt`,
+  dlg(`Filament ${fid + 1} (${f.type || "?"}) – ${D.kind && D.kind !== "moonraker" ? "AMS-Slot" : "Kopf"} wählen`, `${fmtG(f.grams)} benötigt`,
     `<div class="list">` + D.heads.map(h => {
       const other = D.job.filaments.find(x => x.used && x.id !== fid && x.head === h.n);
       return `<div class="sp ${f.head === h.n ? "cur" : ""}" data-h="${h.n}"><div class="c" style="background:${h.spool && h.spool.color || "#555"}"></div>
@@ -531,7 +547,7 @@ function openHead(fid) {
 $("automap").onclick = () => { MAP = Object.assign({}, MAP, D.auto_mapping || {});
   D.job.filaments.forEach(x => { if (MAP[x.id] != null) x.head = MAP[x.id]; }); show(Object.assign({}, D, {mapping: MAP})); refresh(); };
 $("send").onclick = () => {
-  const warnings = D ? D.job.filaments.filter(f => f.used && !["ok", "unknown"].includes(f.status)).map(f => `Kopf ${f.head + 1}: ${problem(f)}`) : [];
+  const warnings = D ? D.job.filaments.filter(f => f.used && !["ok", "unknown"].includes(f.status)).map(f => `${hl(f)}: ${problem(f)}`) : [];
   if (!PLAN_OK) return toast("Startzeit prüfen");
   if (bridge) { busy(true); bridge.postMessage({action: "send", prefs: prefs(), mapping: MAP, warnings, printer: D && D.printer.id,
                                                 plan: PLAN, seconds: D ? D.job.seconds || 0 : 0}); }

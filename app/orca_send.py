@@ -160,6 +160,7 @@ class OrcaSend:
         self.data_dir, self.static = data_dir, static_dir
         self.plan_preview = None           # aus main: Planung prüfen (Druckfenster, Zeiten)
         self.plan_abs = None               # aus main: „in X min“ → feste Startzeit
+        self.inbox = None                  # Bambu-Briefkasten (orca_bambu.BambuInbox)
         self.rest_limit = lambda: 0.0      # aus main: „Reste aufbrauchen“ bis zu dieser Restmenge (0 = aus)
         self.reserve = lambda: 10.0
         self._jobs = {}                    # Kennung → ausgewerteter G-Code (für schnelles Neuladen ohne neue Daten)
@@ -219,14 +220,26 @@ class OrcaSend:
                 "filament_id": sp.get("filament_id")}
 
     def check(self, body):
-        p = self.printer(body.get("printer"))
-        if not p:
-            raise ValueError("Kein Klipper-Drucker (U1) in PrintHub eingerichtet")
         t0 = time.time()
+        pend = body.get("pending") or ""
+        if pend and self.inbox:                       # Bambu: Datei liegt schon in PrintHub
+            e = self.inbox.entry(pend)
+            p = self.printers.get(e["pid"])
+            if not p:
+                raise ValueError("Drucker unbekannt")
+            self.inbox.touch(pend)
+            body = dict(body, filename=e["fn"])
+        else:
+            p = self.printer(body.get("printer"))
+            if not p:
+                raise ValueError("Kein Klipper-Drucker (U1) in PrintHub eingerichtet")
         token = body.get("token") or ""
         with self._lock:
             cached = self._jobs.get(token)
-        if cached and not body.get("head"):
+        if pend and self.inbox:
+            job = copy.deepcopy(self.inbox.job_for(pend))
+            token = pend
+        elif cached and not body.get("head"):
             job = copy.deepcopy(cached[1])
         elif body.get("head") or body.get("tail"):
             job = parse_job(body.get("head") or "", body.get("tail") or "")
@@ -252,14 +265,17 @@ class OrcaSend:
                     dry = self.dry_info(raw, raw.get("material"))
                 except Exception:
                     dry = None
-            heads.append({"n": i, "key": sl["key"], "label": f"Kopf {i + 1}",
+            heads.append({"n": i, "key": sl["key"], "label": f"Kopf {i + 1}" if p.type == "moonraker" else (sl.get("label") or sl["key"]),
                           "spool": self._spool_out(raw) if raw else None,
                           "dry": dry if dry and dry.get("due") else None,
                           "printer_material": sl.get("material") or "", "printer_color": sl.get("color") or ""})
         stock = [self._spool_out(s) for s in spools if (s.get("remaining") is None or s["remaining"] > 0)]
         used = [f for f in job["filaments"] if f["used"]]
         auto = self.auto_mapping(used, heads)
-        mapping = self._mapping(body.get("mapping"), used, len(heads))
+        raw_map = body.get("mapping")
+        if not raw_map and p.type != "moonraker":      # AMS: ohne Auswahl nach Material und Farbe zuordnen
+            raw_map = {str(k): v for k, v in auto.items()}
+        mapping = self._mapping(raw_map, used, len(heads))
         for f in job["filaments"]:
             f["head"] = mapping.get(f["id"], f["id"])
             f.update(self._judge(f, heads, stock))
@@ -288,7 +304,8 @@ class OrcaSend:
                 "auto_mapping": {str(k): v for k, v in auto.items()},
                 "prefs": self.prefs_for(p, body.get("prefs")),
                 "preheat_suggest": 20 if any(base_mat(f["type"]) in HOT_MATS for f in used) else 0,
-                "chamber": self.chamber_info(p, [f["type"] for f in used]),
+                "chamber": self.chamber_info(p, [f["type"] for f in used]) if p.type == "moonraker" else None,
+                "kind": p.type, "pending": pend,
                 "name": os.path.basename(body.get("filename") or "")}
 
     @staticmethod
@@ -337,7 +354,7 @@ class OrcaSend:
     # ---------- Optionen ----------
     def device_prefs(self, p):
         """Aktuelle Einstellungen am U1 (Überwachung, Nachfüllen, Licht) – nur wenn er an ist."""
-        if not p.online:
+        if not p.online or p.type != "moonraker":
             return {}
         c = self._dev.get(p.id)
         if c and time.time() - c[0] < 120:
@@ -534,7 +551,10 @@ class OrcaSend:
         return {"ok": True, "warning": res.get("warn") or ""}
 
     def remember_job(self, body):
-        """Auswahl aus dem Sendefenster merken (Dateiname → Optionen). Wird in Stufe 2 vor dem Start angewendet."""
+        """Auswahl aus dem Sendefenster merken (Dateiname → Optionen). Wird in Stufe 2 vor dem Start angewendet.
+        Bambu (Datei liegt schon in PrintHub): gleich an Bambuddy weitergeben."""
+        if body.get("pending") and self.inbox:
+            return self.inbox.send(body["pending"], body)
         fn = os.path.basename(body.get("filename") or "")
         if not fn:
             raise ValueError("Dateiname fehlt")

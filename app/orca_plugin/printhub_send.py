@@ -129,8 +129,9 @@ def full_bed(path):
 class SendWindow:
     """Ein Sendevorgang: Fenster öffnen, Nachrichten der Seite beantworten, auf Senden/Abbrechen warten."""
 
-    def __init__(self, hub, gcode_path, filename):
+    def __init__(self, hub, gcode_path, filename, pending=None):
         self.hub, self.gcode_path, self.filename = hub, gcode_path, filename
+        self.pending = pending             # Bambu: Datei liegt schon in PrintHub (Kennung)
         self.done = threading.Event()
         self.result = None                 # "send" | "cancel"
         self.error = ""
@@ -140,6 +141,8 @@ class SendWindow:
 
     def check(self, mapping=None):
         body = {"filename": self.filename, "mapping": mapping or {}}
+        if self.pending:
+            return self.hub.call("check", dict(body, pending=self.pending), timeout=30)
         if self.token:
             try:
                 data = self.hub.call("check", dict(body, token=self.token), timeout=15)
@@ -196,11 +199,11 @@ class SendWindow:
                 self.post({"kind": "data", "data": self.check(m.get("mapping"))})
             elif act == "send":
                 prefs = m.get("prefs") or {}
-                self.hub.call("job", {"filename": self.filename, "printer": m.get("printer") or "",
+                self.hub.call("job", {"filename": self.filename, "printer": m.get("printer") or "", "pending": self.pending,
                                       "prefs": prefs, "mapping": m.get("mapping") or {},
                                       "plan": m.get("plan") or {}, "seconds": m.get("seconds") or 0,
                                       "warnings": m.get("warnings") or []})
-                if prefs.get("leveling") and prefs.get("mesh") == "full":
+                if prefs.get("leveling") and prefs.get("mesh") == "full" and not self.pending:
                     full_bed(self.gcode_path)
                 self.result = "send"
                 self.done.set()
@@ -216,6 +219,54 @@ class SendWindow:
                 self.window.close()
         except Exception:
             pass
+
+    def run(self, title_data):
+        """Fenster öffnen, Daten nachreichen, auf Senden/Abbrechen warten. Rückgabe: "send" | "cancel"."""
+        result = {}
+
+        def load():
+            try:
+                result["data"] = self.check()
+            except Exception as e:
+                result["data"] = {"error": str(e)}
+            self.ready.wait(20)
+            self.post({"kind": "data", "data": result["data"]})
+        threading.Thread(target=load, daemon=True).start()
+        self.open(title_data)
+        try:
+            end = time.time() + WAIT_MAX
+            while not self.done.wait(0.2):
+                if time.time() > end:
+                    self.result = "cancel"
+                    break
+        finally:
+            self.close()
+        return self.result
+
+
+def _bambu_watch():
+    """Bambu-Drucker (A1): Orca schickt an PrintHub, das Plugin wird dabei nicht aufgerufen. Darum fragt das Plugin
+    im Hintergrund bei PrintHub nach, ob eine Datei auf das Sendefenster wartet, und öffnet es dann."""
+    hub = PrintHub()
+    time.sleep(5)
+    while True:
+        try:
+            item = hub.call("pending?wait=25", timeout=40)
+        except Exception:
+            time.sleep(20)                # PrintHub nicht erreichbar (z. B. unterwegs ohne Tailscale)
+            continue
+        if not item or not item.get("pending"):
+            continue
+        win = SendWindow(hub, "", item.get("name") or "", pending=item["pending"])
+        try:
+            res = win.run({"loading": True, "name": item.get("name") or ""})
+        except Exception:
+            res = "cancel"
+        if res != "send":
+            try:
+                hub.call("drop", {"pending": item["pending"]})
+            except Exception:
+                pass
 
 
 class Dock:
@@ -316,8 +367,15 @@ def _cancelled(msg):
 
 
 class PrintHubSendStep(orca.slicing.SlicingPipelineCapabilityBase):
+    _watch = None
+
     def get_name(self):
         return "PrintHub Senden"
+
+    def on_load(self):
+        if PrintHubSendStep._watch is None:
+            PrintHubSendStep._watch = threading.Thread(target=_bambu_watch, daemon=True)
+            PrintHubSendStep._watch.start()
 
     def execute(self, ctx):
         if ctx.step != orca.slicing.Step.psGCodePostProcess:
@@ -336,31 +394,12 @@ class PrintHubSendStep(orca.slicing.SlicingPipelineCapabilityBase):
             return orca.ExecutionResult.success("Kein G-Code zum Prüfen – normal senden")
         hub = PrintHub(str(get("printhost_apikey") or "").strip().strip('"'))
         win = SendWindow(hub, path, os.path.basename(str(ctx.output_name or "")) or os.path.basename(path))
-        result = {}
-
-        def load():
-            try:
-                result["data"] = win.check()
-            except Exception as e:
-                result["data"] = {"error": str(e)}
-            win.ready.wait(20)
-            win.post({"kind": "data", "data": result["data"]})
-        loader = threading.Thread(target=load, daemon=True)
-        loader.start()                     # PrintHub prüft, während das Fenster schon aufgeht
         try:
-            win.open({"loading": True, "name": win.filename})
+            res = win.run({"loading": True, "name": win.filename})
         except Exception as e:
             # Fenster nicht möglich (z. B. PrintHub-Seite nicht abrufbar) → nicht blockieren, normal senden
             return orca.ExecutionResult.success(f"PrintHub-Fenster nicht verfügbar ({e}) – normal gesendet")
-        try:
-            end = time.time() + WAIT_MAX
-            while not win.done.wait(0.2):
-                if time.time() > end:
-                    win.result = "cancel"
-                    break
-        finally:
-            win.close()
-        if win.result == "send":
+        if res == "send":
             return orca.ExecutionResult.success("An PrintHub übergeben")
         return _cancelled("Senden abgebrochen – nichts hochgeladen")
 

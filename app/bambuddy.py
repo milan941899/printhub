@@ -58,6 +58,23 @@ class Bambuddy:
         d = self.get("/archives/", timeout=15, limit=limit).json()
         return d.get("items", d) if isinstance(d, dict) else (d or [])
 
+    def upload_library(self, path, filename, timeout=120):
+        """Datei in die Bambuddy-Bibliothek laden → Antwort mit id."""
+        with open(path, "rb") as f:
+            r = self.s.post(f"{self.url}/api/v1/library/files", files={"file": (filename, f, "application/octet-stream")},
+                            params={"generate_stl_thumbnails": "false"}, headers=self._h(), timeout=timeout)
+        if r.status_code >= 400:
+            try:
+                msg = r.json().get("detail")
+            except Exception:
+                msg = r.text[:200]
+            raise RuntimeError(f"Bambuddy {r.status_code}: {msg}")
+        return r.json()
+
+    def queue_add(self, body):
+        """Auftrag in die Bambuddy-Warteschlange (library_file_id, printer_id, ams_mapping, Optionen …)."""
+        return self.send("POST", "/queue/", body, timeout=20)
+
     def enqueue(self, archive_id, printer_id=None, manual=True):
         body = {"archive_id": int(archive_id), "manual_start": bool(manual)}
         if printer_id:

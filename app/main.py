@@ -42,6 +42,7 @@ from . import labelprint
 from . import aiscan          # KI-Etiketterkennung (Google Gemini, optional)
 from .orca_proxy import OrcaProxy
 from .orca_send import OrcaSend
+from .orca_bambu import BambuInbox
 from concurrent.futures import ThreadPoolExecutor as _TPE
 _AI_POOL = _TPE(max_workers=2)
 from .spoolman import Spoolman
@@ -631,7 +632,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         # Stellvertreter für OrcaSlicer (/mr/<drucker>/…): Orca kann sich nicht anmelden → im Heimnetz frei
         # (unterwegs/Tailscale: mit dem API-Schlüssel aus den Einstellungen, in Orca beim Drucker eintragen)
-        if (path.startswith(("/mr/", "/api/orca/") + MR_ROOT_PREFIXES) or path in MR_ROOT_EXACT) and (not _is_external(request.client.host if request.client else "")
+        if (path.startswith(("/mr/", "/api/orca/", "/bambu/") + MR_ROOT_PREFIXES) or path in MR_ROOT_EXACT) and (not _is_external(request.client.host if request.client else "")
                                         or request.headers.get("x-api-key") == store.data.get("orca_key")):
             return await call_next(request)
         if path in OPEN_PATHS or not _needs_pin(request) or request.headers.get("x-printhub-token") == INTERNAL_TOKEN:
@@ -3070,6 +3071,47 @@ def _orca_askphoto(body):
 
 
 orca_send.estimate = _orca_estimate
+bambu_inbox = BambuInbox(orca_send, printers, store, bambuddy, DATA_DIR)
+orca_send.inbox = bambu_inbox
+bambu_inbox.bb_printer_id = _bb_printer_id
+
+
+def _orca_plan_utc(plan, secs):
+    when, _, _ = _orca_when(plan or {}, secs)
+    if not when:
+        return None
+    return _dt.fromtimestamp(_orca_epoch(when), _tz.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+bambu_inbox.plan_utc = _orca_plan_utc
+
+
+async def bambu_host(request):
+    """OctoPrint-artiger Druck-Host für Bambu-Drucker in Orca: …/bambu/<drucker>/api/…"""
+    p = printers.get(request.path_params["pid"])
+    path = request.path_params.get("path", "").strip("/")
+    if not p or p.type == "moonraker":
+        return JSONResponse({"error": "Drucker unbekannt (…/bambu/<id>)"}, status_code=404)
+    if path == "api/version":
+        return JSONResponse({"api": "0.1", "server": "1.9.0", "text": "OctoPrint 1.9.0 (PrintHub)"})
+    if path in ("api/files/local", "api/files/sdcard") and request.method == "POST":
+        form = await request.form()
+        f = form.get("file")
+        if f is None or not hasattr(f, "read"):
+            return JSONResponse({"error": "keine Datei"}, status_code=400)
+        data = await f.read()
+        try:
+            plate = int(str(form.get("plateindex") or "1"))
+        except ValueError:
+            plate = 1
+        try:
+            tok, fn = await run_in_threadpool(bambu_inbox.accept, p, f.filename, data, plate)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"done": True, "files": {"local": {"name": fn, "origin": "local"}}}, status_code=201)
+    if path.startswith("api/"):
+        return JSONResponse({}, status_code=200)
+    return RedirectResponse("/")
 orca_send.dry_info = lambda sp, mat: _dry_info(sp, mat)
 orca_send.last_photo = lambda p: history.last_photo([p.name, p.id])[1]
 orca_send.rest_limit = lambda: float((settings.get("rest_tip_max") or 0) if settings.get("rest_tip") else 0)
@@ -3131,7 +3173,7 @@ def _orca_preheat_loop():
 
 
 threading.Thread(target=_orca_preheat_loop, daemon=True).start()
-ORCA_PLUGIN_VERSION = "1.4.0"
+ORCA_PLUGIN_VERSION = "1.5.0"
 
 
 async def api_orca(request):
@@ -3149,7 +3191,14 @@ async def api_orca(request):
         if act == "plugin.py":
             return await api_orca_plugin(request)
         body = await request.json() if request.method == "POST" else {}
+        if act == "pending":
+            try:
+                w = float(request.query_params.get("wait") or 0)
+            except ValueError:
+                w = 0
+            return JSONResponse(await run_in_threadpool(bambu_inbox.next_pending, w))
         fn = {"check": orca_send.check, "assign": orca_send.do_assign, "job": orca_send.remember_job,
+              "drop": lambda b: bambu_inbox.drop(b.get("pending") or "", "im Fenster abgebrochen"),
               "plan": orca_send.plan_preview, "photo": _orca_photo, "status": _orca_status,
               "control": _orca_control, "queue": _orca_queue, "askphoto": _orca_askphoto}.get(act)
         if not fn:
@@ -5627,6 +5676,7 @@ app = Starlette(
         Route("/access/{rest:path}", mr_root, methods=["GET", "POST", "PUT", "DELETE"]),
         Route("/api/version", mr_root, methods=["GET"]),
         Route("/api/orca/{action}", api_orca, methods=["GET", "POST"]),
+        Route("/bambu/{pid}/{path:path}", bambu_host, methods=["GET", "POST"]),
         Route("/api/files/local", mr_root, methods=["POST"]),
         Route("/mr/{pid}/{path:path}", mr_proxy, methods=["GET", "POST", "PUT", "DELETE"]),
         Route("/sw.js", service_worker),
