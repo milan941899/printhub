@@ -30,6 +30,7 @@ class OrcaProxy:
         os.makedirs(self.inbox, exist_ok=True)
         self.lock = threading.Lock()
         self.jobs = {}                 # pid -> laufender Einschalt-/Hochlade-Vorgang
+        self.want_start = set()        # (pid, datei): Orca hat nach dem Hochladen „drucken“ geschickt
         threading.Thread(target=self._cache_loop, daemon=True).start()
 
     # ---------- Zwischenspeicher der Kopf-Belegung (übersteht Neustarts) ----------
@@ -119,6 +120,15 @@ class OrcaProxy:
         return {"result": {"item": {"path": fn, "root": "gcodes"}, "print_started": False,
                            "print_queued": bool(start), "action": "create_file"}}
 
+    def request_start(self, p, fn):
+        """Orca schickt nach dem Hochladen /printer/print/start – bei ausgeschaltetem Drucker vormerken."""
+        fn = os.path.basename(fn or "")
+        if not fn:
+            return False
+        self.want_start.add((p.id, fn))
+        log.info("[%s] Orca: „%s“ soll gedruckt werden – nach dem Einschalten in die Warteschlange", p.id, fn)
+        return True
+
     def _deliver(self, p, fn, path, start):
         with self.lock:
             if self.jobs.get(p.id):
@@ -170,6 +180,9 @@ class OrcaProxy:
                               files={"file": (fn, f, "application/octet-stream")}, data={"root": "gcodes"}, timeout=300)
         r.raise_for_status()
         log.info("[%s] Orca-Datei hochgeladen: %s", p.id, fn)
+        if (p.id, fn) in self.want_start:
+            self.want_start.discard((p.id, fn))
+            start = True
         if start:
             p.queue_add([fn])
         try:

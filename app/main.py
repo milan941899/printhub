@@ -622,7 +622,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         # Stellvertreter für OrcaSlicer (/mr/<drucker>/…): Orca kann sich nicht anmelden → im Heimnetz frei
         # (unterwegs/Tailscale: mit dem API-Schlüssel aus den Einstellungen, in Orca beim Drucker eintragen)
-        if path.startswith("/mr/") and (not _is_external(request.client.host if request.client else "")
+        if (path.startswith(("/mr/",) + MR_ROOT_PREFIXES) or path in MR_ROOT_EXACT) and (not _is_external(request.client.host if request.client else "")
                                         or request.headers.get("x-api-key") == store.data.get("orca_key")):
             return await call_next(request)
         if path in OPEN_PATHS or not _needs_pin(request) or request.headers.get("x-printhub-token") == INTERNAL_TOKEN:
@@ -2634,10 +2634,32 @@ MANIFEST = {
 }
 
 
+MR_ROOT_PREFIXES = ("/server/", "/printer/", "/machine/", "/access/")
+MR_ROOT_EXACT = ("/api/version", "/api/files/local")
+
+
+def _mr_default():
+    """Drucker, für den PrintHub direkt unter seiner eigenen Adresse (ohne /mr/<kürzel>) als Moonraker antwortet –
+    OrcaSlicer nimmt bei Klipper-Druckern nur IP:Port und lässt einen Pfad weg."""
+    pid = store.data.get("orca_default")
+    if pid and orca.printer(pid):
+        return pid
+    return next((p.id for p in printers.values() if p.type == "moonraker"), None)
+
+
+async def mr_root(request):
+    pid = _mr_default()
+    if not pid:
+        return JSONResponse({"error": {"code": 404, "message": "Kein Klipper-Drucker eingerichtet"}}, status_code=404)
+    return await _mr_handle(request, pid, request.url.path.lstrip("/"))
+
+
 async def mr_proxy(request):
+    return await _mr_handle(request, request.path_params["pid"], request.path_params.get("path", "") or "")
+
+
+async def _mr_handle(request, pid, path):
     """OrcaSlicer ↔ Klipper-Drucker über PrintHub: an = durchreichen, aus = PrintHub antwortet/nimmt Dateien an."""
-    pid = request.path_params["pid"]
-    path = request.path_params.get("path", "") or ""
     p = orca.printer(pid)
     if not p:
         return JSONResponse({"error": {"code": 404, "message": f"Kein Klipper-Drucker „{pid}“"}}, status_code=404)
@@ -2665,6 +2687,17 @@ async def mr_proxy(request):
         start = str(form.get("print", "")).strip().lower() in ("true", "1", "yes", "on")
         res = await run_in_threadpool(orca.accept_upload, p, f.filename, data, start, clean.startswith("api/"))
         return JSONResponse(res, status_code=201)
+    if request.method == "POST" and clean == "printer/print/start":
+        fn = request.query_params.get("filename") or ""
+        if not fn:
+            try:
+                b = await request.json()
+                fn = (b.get("params") or {}).get("filename") or b.get("filename") or ""
+            except Exception:
+                fn = ""
+        ok = orca.request_start(p, fn)
+        return JSONResponse({"result": "ok"} if ok else {"error": {"code": 400, "message": "Dateiname fehlt"}},
+                            status_code=200 if ok else 400)
     status, js = orca.offline_answer(p, request.method, path, q)
     return JSONResponse(js, status_code=status)
 
@@ -5080,6 +5113,12 @@ app = Starlette(
         Route("/api/progress", api_progress),
         Route("/manifest.webmanifest", manifest),
         Route("/mr/{pid}", mr_proxy, methods=["GET", "POST", "PUT", "DELETE"]),
+        Route("/server/{rest:path}", mr_root, methods=["GET", "POST", "PUT", "DELETE"]),
+        Route("/printer/{rest:path}", mr_root, methods=["GET", "POST", "PUT", "DELETE"]),
+        Route("/machine/{rest:path}", mr_root, methods=["GET", "POST", "PUT", "DELETE"]),
+        Route("/access/{rest:path}", mr_root, methods=["GET", "POST", "PUT", "DELETE"]),
+        Route("/api/version", mr_root, methods=["GET"]),
+        Route("/api/files/local", mr_root, methods=["POST"]),
         Route("/mr/{pid}/{path:path}", mr_proxy, methods=["GET", "POST", "PUT", "DELETE"]),
         Route("/sw.js", service_worker),
         Route("/api/labels/preview.png", api_label_preview),
