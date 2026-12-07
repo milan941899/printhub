@@ -112,8 +112,10 @@ class OrcaSend:
         with open(os.path.join(self.static, "orca-send.html"), encoding="utf-8") as f:
             html = f.read()
         img = ""
-        for name in ("orca-kopf.webp", "orca-kopf.png"):
-            path = os.path.join(self.data_dir, name)          # eigenes Foto des Kopfes (nicht im Repo)
+        # Kopf-Bild: eigenes im Datenordner hat Vorrang, sonst das mitgelieferte Foto
+        for path in [os.path.join(self.data_dir, n) for n in ("orca-kopf.webp", "orca-kopf.png")] + \
+                [os.path.join(self.static, "orca-kopf.webp")]:
+            name = os.path.basename(path)
             if os.path.isfile(path):
                 import base64
                 with open(path, "rb") as f:
