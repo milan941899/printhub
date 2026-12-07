@@ -3928,6 +3928,18 @@ async def api_queue(request):
                          "schedule": summary})
 
 
+async def api_queue_photo(request):
+    """Foto der Plattenprüfung, zu der der Druckwächter gerade nachfragt."""
+    qid = request.path_params["qid"]
+    if ":" not in qid:
+        return Response(status_code=404)
+    pid, jid = qid.split(":", 1)
+    jpg = kguard.ask_photo(pid, jid)
+    if not jpg:
+        return Response(status_code=404)
+    return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 async def api_queue_plan(request):
     qid = request.path_params["qid"]
     try:
@@ -5454,6 +5466,7 @@ app = Starlette(
         Route("/api/queue", api_queue),
         Route("/api/queue/reorder", api_queue_reorder, methods=["POST"]),
         Route("/api/queue/history", api_queue_history),
+        Route("/api/queue/{qid}/photo.jpg", api_queue_photo),
         Route("/api/queue/{qid}/plan", api_queue_plan, methods=["POST"]),
         Route("/api/queue/{qid}/{action}", api_queue_action, methods=["POST"]),
         Route("/api/bambuddy/thumb", api_bambuddy_thumb),

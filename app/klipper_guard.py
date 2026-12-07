@@ -200,6 +200,9 @@ class KlipperGuard:
                       "waiting": s["waiting"] if s["active"] == j["job_id"] else "",
                       "asking": s.get("asking") if s["active"] == j["job_id"] and str(s["waiting"]).startswith("wartet:")
                       and s.get("answer") is None else ""}
+                if it["asking"] == "plate":
+                    it["ask_photo"] = bool(s.get("ask_photo"))
+                    it["ask_text"] = s.get("ask_text") or ""
                 try:
                     it["check"] = self._check(p, m)
                 except Exception as e:
@@ -272,6 +275,14 @@ class KlipperGuard:
             if j["filename"] in forced:
                 s["force"].add(j["job_id"])
         self.plans_save(pl)
+
+    def ask_photo(self, pid, jid):
+        """Kamerabild der laufenden Plattenprüfung (Rückfrage) – oder None."""
+        p = self.printers.get(pid)
+        if not p:
+            return None
+        s = self._s(p)
+        return s.get("ask_photo") if s.get("active") == jid else None
 
     def button(self, pid, act, jid):
         """Telegram-Knopf: ph:kw:<pid>:<act>:<job_id>."""
@@ -566,6 +577,7 @@ class KlipperGuard:
                     return
                 s["waiting"] = f"wartet: {was}"
                 s["answer"], s["asking"] = None, "plate"
+                s["ask_photo"], s["ask_text"] = jpg, _detail(msg)      # für die Warteschlange in PrintHub
                 if belegt:
                     title, body = f"{p.name}: Platte belegt? 🟥", f"{name}\n{msg}\nBitte abräumen. Ohne Antwort prüfe ich in {wait_min:g} min nochmal ({n}/{tries})."
                     btn = [[("✅ Abgeräumt – nochmal prüfen", f"ph:kw:{p.id}:chk:{jid}"),

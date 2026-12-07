@@ -1396,7 +1396,10 @@ async function loadQueue() {
       <div style="min-width:0"><div class="qn">${esc(q.name)}${q.status === "printing" ? `<span class="qtag">druckt</span>` : q.status === "inbox" ? `<span class="qtag">${esc(q.waiting || "angenommen")}</span>` : q.after_dry ? `<span class="qtag ace">♨ nach dem Trocknen</span>` : q.manual ? `<span class="qtag">wartet auf Start</span>` : ""}</div>
         <div class="qm"><span class="qsrc ${mr ? "mr" : "bb"}" title="${mr ? "Warteschlange in Moonraker (Klipper)" : "Warteschlange in Bambuddy"}">${mr ? "Moonraker" : "Bambuddy"}</span>${esc(q.printer)}${q.seconds ? " · ⏱ " + PH.dur(q.seconds) : ""}${q.grams ? " · " + PH.g(q.grams) : ""}${q.plate ? " · " + esc(q.plate) : ""}
           ${q.waiting && q.status === "pending" ? ` · <span class="w">${esc(q.waiting)}</span>` : ""}</div>${chk}${tips}${pl}
-          ${q.asking ? `<div class="qask">${q.asking === "plate" ? "Druckwächter fragt: Ist die Platte frei?" : "Druckwächter fragt: Filament passt nicht – trotzdem drucken?"}
+          ${q.asking ? `<div class="qask">${q.asking === "plate" && q.ask_photo ? `<img class="qaskimg" src="/api/queue/${encodeURIComponent(q.id)}/photo.jpg?t=${Date.now()}" alt="Platte" title="Foto der Plattenprüfung – groß anzeigen"
+              onclick="showImg(this.src, 'Plattenprüfung – ${esc(q.printer)}')">` : ""}
+            <span>${q.asking === "plate" ? "Druckwächter fragt: Ist die Platte frei?" + (q.ask_text ? ` <small class="muted">(${esc(q.ask_text)})</small>` : "") : "Druckwächter fragt: Filament passt nicht – trotzdem drucken?"}</span>
+            ${q.asking === "plate" && q.pid ? `<button class="small-btn" onclick="showImg('/api/printers/${esc(q.pid)}/camera.jpg?t=' + Date.now(), 'Live – ${esc(q.printer)}')" title="Aktuelles Kamerabild">📷 Live-Bild</button>` : ""}
             <button class="small-btn" onclick="qAct('${qid}','chk')">🔄 Nochmal prüfen</button>
             <button class="small-btn primary" onclick="qAct('${qid}','force')">▶ Trotzdem drucken</button>
             <button class="small-btn" onclick="qAct('${qid}','del')">🗑 Abbrechen</button></div>` : ""}</div>
