@@ -2642,6 +2642,12 @@ async def mr_proxy(request):
     if not p:
         return JSONResponse({"error": {"code": 404, "message": f"Kein Klipper-Drucker „{pid}“"}}, status_code=404)
     q = request.url.query
+    # Orcas Geräte-Tab lädt die Startseite → Fluidd des Druckers zeigen (bzw. PrintHub, wenn er aus ist)
+    if request.method == "GET" and not path.strip("/") and "text/html" in (request.headers.get("accept") or ""):
+        if p.online:
+            from urllib.parse import urlparse
+            return RedirectResponse(f"http://{urlparse(p.base).hostname}/", status_code=302)
+        return RedirectResponse("/", status_code=302)
     if p.online:
         body = await request.body()
         try:
