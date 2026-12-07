@@ -101,10 +101,21 @@ class OrcaProxy:
         if path == "/printer/objects/query":
             names = [q.split("=")[0] for q in (query or "").split("&") if q]
             c = self._cache(p.id)
-            st = {n: c[n] for n in names if n in c}
+            # Grundwerte „bereit, nichts los“ – Orca/Plugins prüfen gern, ob der Drucker frei ist
+            idle = {"webhooks": {"state": "ready", "state_message": "Drucker aus – PrintHub nimmt Dateien an"},
+                    "print_stats": {"state": "standby", "filename": "", "message": ""},
+                    "virtual_sdcard": {"is_active": False, "progress": 0.0},
+                    "idle_timeout": {"state": "Idle"}, "display_status": {"progress": 0.0, "message": ""},
+                    "heater_bed": {"temperature": 0.0, "target": 0.0}, "fan": {"speed": 0.0},
+                    "toolhead": {"homed_axes": "", "extruder": "extruder"}}
+            for i in range(getattr(p, "channels", 1)):
+                idle["extruder" if i == 0 else f"extruder{i}"] = {"temperature": 0.0, "target": 0.0}
+            st = {n: c[n] if n in c else idle[n] for n in names if n in c or n in idle}
             return 200, {"result": {"eventtime": time.time(), "status": st}}
         if path == "/server/files/roots":
             return 200, {"result": [{"name": "gcodes", "path": "/gcodes", "permissions": "rw"}]}
+        log.info("[%s] Orca fragt bei ausgeschaltetem Drucker %s %s%s – keine Antwort hinterlegt", p.id, method, path,
+                 ("?" + query) if query else "")
         return 503, {"error": {"code": 503, "message": msg}}
 
     # ---------- Hochladen bei ausgeschaltetem Drucker ----------
