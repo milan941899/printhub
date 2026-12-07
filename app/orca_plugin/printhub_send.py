@@ -360,6 +360,45 @@ class PrintHubDockScript(orca.script.ScriptPluginCapabilityBase):
         return orca.ExecutionResult.success("PrintHub-Seitenleiste geöffnet")
 
 
+def _events_watch():
+    """Meldungen von PrintHub (fertig, Fehler, Druckwächter fragt, Rolle fast leer …) als Hinweis in Orca."""
+    hub = PrintHub()
+    last = -1
+    time.sleep(8)
+    while True:
+        try:
+            r = hub.call(f"events?since={last}&wait=25", timeout=40)
+        except Exception:
+            time.sleep(30)
+            continue
+        if last >= 0:
+            for e in r.get("events") or []:
+                _notify(e)
+        last = r.get("last", last)
+
+
+def _notify(e):
+    ui = orca.host.ui
+    lv = getattr(ui, "NotificationLevel", None)
+    level = None
+    if lv is not None:
+        level = {"serious": getattr(lv, "SeriousWarningNotificationLevel", None),
+                 "warning": getattr(lv, "WarningNotificationLevel", None)}.get(e.get("level")) \
+            or getattr(lv, "RegularNotificationLevel", None)
+    text = "PrintHub – " + (e.get("title") or "") + ((": " + e["text"]) if e.get("text") else "")
+
+    def click():
+        threading.Thread(target=lambda: Dock.is_open() or Dock.open(), daemon=True).start()
+        return True
+    try:
+        if e.get("sidebar"):
+            ui.push_notification(level, text, hyper_text="Seitenleiste öffnen", on_click=click)
+        else:
+            ui.push_notification(level, text)
+    except Exception:
+        pass
+
+
 def _cancelled(msg):
     if callable(getattr(orca.ExecutionResult, "failure", None)) and hasattr(orca, "PluginResult"):
         return orca.ExecutionResult.failure(orca.PluginResult.FatalError, msg)
@@ -376,6 +415,7 @@ class PrintHubSendStep(orca.slicing.SlicingPipelineCapabilityBase):
         if PrintHubSendStep._watch is None:
             PrintHubSendStep._watch = threading.Thread(target=_bambu_watch, daemon=True)
             PrintHubSendStep._watch.start()
+            threading.Thread(target=_events_watch, daemon=True).start()
 
     def execute(self, ctx):
         if ctx.step != orca.slicing.Step.psGCodePostProcess:

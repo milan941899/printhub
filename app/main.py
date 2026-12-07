@@ -3010,6 +3010,8 @@ def _orca_status(body=None):
                     "camera": bool(p.camera), "end_photo": t,
                     "power": power.available(p), "plug_on": power.plug_on(p) if power.available(p) else None,
                     "light": st.get("light") if p.online else None, "has_light": hasattr(p, "set_light"),
+                    "feeding": (f"Kopf {_FEEDING[p.id][1] + 1} wird {'geladen' if _FEEDING[p.id][2] == 'load' else 'entladen'} …"
+                                if p.id in _FEEDING else ""),
                     "stage": ((st.get("stage") or {}).get("icon", "") + " " + (st.get("stage") or {}).get("short", "")).strip()
                     if st.get("stage") else ""})
     q = []
@@ -3042,6 +3044,8 @@ def _orca_control(body):
             return {"ok": False, "blocked": True, "message": str(e)}
         log.info("[%s] Strom %s aus der Orca-Seitenleiste", p.id, "an" if act == "power_on" else "aus")
         return {"ok": True}
+    if act in ("load", "unload"):
+        return _orca_feed(p, act, body.get("head"))
     if act in ("light_on", "light_off"):
         if not hasattr(p, "set_light"):
             raise ValueError("Licht wird nicht unterstützt")
@@ -3052,6 +3056,92 @@ def _orca_control(body):
     p.control(act)
     log.info("[%s] %s aus der Orca-Seitenleiste", p.id, act)
     return {"ok": True}
+
+
+_FEEDING = {}
+
+
+def _orca_feed(p, act, head):
+    """Filament laden/entladen (U1): AUTO_FEEDING EXTRUDER=n LOAD=1 / UNLOAD=1 – wie am Display.
+    Läuft im Hintergrund, der Fortschritt kommt über den Druckerstatus (Laden/Entladen …)."""
+    if p.type != "moonraker":
+        raise ValueError("Laden/Entladen geht hier nur beim U1")
+    if not p.online:
+        raise ValueError(f"{p.name} ist aus")
+    st = p.status()
+    if st.get("printing") or st.get("paused"):
+        raise ValueError("Während eines Drucks nicht möglich")
+    try:
+        n = int(head)
+    except (TypeError, ValueError):
+        raise ValueError("Kopf fehlt")
+    if not 0 <= n < getattr(p, "channels", 4):
+        raise ValueError("Kopf unbekannt")
+    if _FEEDING.get(p.id) and time.time() - _FEEDING[p.id][0] < 600:
+        raise ValueError(f"Kopf {_FEEDING[p.id][1] + 1} wird gerade {'geladen' if _FEEDING[p.id][2] == 'load' else 'entladen'} – bitte warten")
+    _FEEDING[p.id] = (time.time(), n, act)
+    what = "laden" if act == "load" else "entladen"
+
+    def run():
+        try:
+            p.gcode(f"AUTO_FEEDING EXTRUDER={n} {'LOAD' if act == 'load' else 'UNLOAD'}=1", timeout=600)
+            log.info("[%s] Kopf %d: Filament %s fertig (Orca-Seitenleiste)", p.id, n + 1, what)
+            notifier.send("feed", f"{p.name}: Kopf {n + 1} {'geladen' if act == 'load' else 'entladen'} ✓", "", "white_check_mark", "low")
+        except Exception as e:
+            log.warning("[%s] Kopf %d %s: %s", p.id, n + 1, what, e)
+            notifier.send("error", f"{p.name}: Kopf {n + 1} {what} fehlgeschlagen ⚠", str(e)[:300], "warning", "high")
+        finally:
+            _FEEDING.pop(p.id, None)
+    threading.Thread(target=run, daemon=True).start()
+    log.info("[%s] Kopf %d: Filament %s gestartet (Orca-Seitenleiste)", p.id, n + 1, what)
+    return {"ok": True, "message": f"Kopf {n + 1}: {what} gestartet" + (" – Filament in den Einzug stecken" if act == "load" else "")}
+
+
+# ---------- Meldungen für Orca (Plugin fragt per Long-Poll nach) ----------
+ORCA_EVENTS = {"finish", "fail", "error", "pause", "runout", "short", "low_spool", "plate", "waiting", "stock_low",
+               "dry", "queue_done", "first_layer", "feed", "power"}
+_OEV = {"list": [], "id": 0, "cond": threading.Condition()}
+
+
+def _orca_event(event, title, message, tags="", priority="default", **kw):
+    if event not in ORCA_EVENTS:
+        return
+    level = "serious" if event in ("fail", "error") or priority in ("high", "urgent") else \
+            "warning" if event in ("pause", "runout", "short", "low_spool", "plate", "waiting", "stock_low", "dry") else "info"
+    with _OEV["cond"]:
+        _OEV["id"] += 1
+        _OEV["list"].append({"id": _OEV["id"], "t": time.time(), "event": event, "title": title,
+                             "text": (message or "").split("\n")[0][:200], "level": level,
+                             "sidebar": event in ("plate", "waiting", "pause", "runout", "short")})
+        _OEV["list"] = _OEV["list"][-50:]
+        _OEV["cond"].notify_all()
+
+
+_notifier_send = notifier.send
+
+
+def _notifier_send_orca(event, title, message, *a, **kw):
+    try:
+        _orca_event(event, title, message)
+    except Exception:
+        pass
+    return _notifier_send(event, title, message, *a, **kw)
+
+
+notifier.send = _notifier_send_orca
+
+
+def _orca_events_poll(since, wait):
+    """Neue Meldungen seit since (since < 0 → nur aktuelle Nummer, damit Orca beim Start keine alten zeigt)."""
+    end = time.time() + min(max(wait, 0), 30)
+    with _OEV["cond"]:
+        while True:
+            if since < 0:
+                return {"last": _OEV["id"], "events": []}
+            new = [e for e in _OEV["list"] if e["id"] > since and time.time() - e["t"] < 600]
+            if new or time.time() >= end:
+                return {"last": _OEV["id"], "events": new}
+            _OEV["cond"].wait(max(0.1, end - time.time()))
 
 
 def _orca_queue(body):
@@ -3173,7 +3263,7 @@ def _orca_preheat_loop():
 
 
 threading.Thread(target=_orca_preheat_loop, daemon=True).start()
-ORCA_PLUGIN_VERSION = "1.5.0"
+ORCA_PLUGIN_VERSION = "1.6.0"
 
 
 async def api_orca(request):
@@ -3191,6 +3281,12 @@ async def api_orca(request):
         if act == "plugin.py":
             return await api_orca_plugin(request)
         body = await request.json() if request.method == "POST" else {}
+        if act == "events":
+            try:
+                since, w = int(request.query_params.get("since") or -1), float(request.query_params.get("wait") or 0)
+            except ValueError:
+                since, w = -1, 0
+            return JSONResponse(await run_in_threadpool(_orca_events_poll, since, w))
         if act == "pending":
             try:
                 w = float(request.query_params.get("wait") or 0)

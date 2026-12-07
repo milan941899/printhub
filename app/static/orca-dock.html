@@ -29,6 +29,10 @@ html body button.go{background:var(--green)!important;color:#fff!important;borde
 .heads div{flex:1;min-width:48px;text-align:center;font-size:10.5px;color:var(--muted)}
 .heads i{display:block;width:16px;height:16px;border-radius:50%;margin:0 auto 2px;border:2px solid var(--border)}
 .btns{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.feed{margin-top:8px;border-top:1px solid var(--border);padding-top:6px}
+.feed .r{display:flex;align-items:center;gap:6px;padding:3px 0}
+.feed .r i{width:14px;height:14px;border-radius:50%;border:2px solid var(--border);flex:none}
+.feed .r span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .q{padding:6px 0;border-top:1px solid var(--border)}
 .q:first-of-type{border-top:0}
 .ask{background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:7px;margin-top:6px}
@@ -78,6 +82,11 @@ function draw() {
         <div class="bar"><i style="width:${p.progress || 0}%"></i></div>
         <div class="row"><span>${p.progress || 0} %</span><span class="m">noch ${fmtMin(p.remaining_min)} · fertig ${endAt(p.remaining_min)}</span></div>` : ""}
       ${heads ? `<div class="heads">${heads}</div>` : ""}
+      ${p.feeding ? `<div class="m" style="margin-top:6px;color:var(--blue)">🧵 ${esc(p.feeding)}${p.stage ? " · " + esc(p.stage) : ""}</div>` : ""}
+      ${FEED[p.id] && p.type === "moonraker" && p.online && !p.printing && !p.paused ? `<div class="feed">${(p.heads || []).map((h, n) => `<div class="r">
+          <i style="${h.color ? `background:${h.color};border-color:${h.color}` : ""}"></i><span>${esc(h.label)} ${esc(h.material || "leer")}</span>
+          <button data-feed="load" data-p="${p.id}" data-h="${n}">Laden</button><button data-feed="unload" data-p="${p.id}" data-h="${n}">Entladen</button></div>`).join("")}
+          <div class="m" style="margin-top:4px">Laden: Filament erst in den Einzug des Kopfes stecken.</div></div>` : ""}
       ${temps ? `<div class="m" style="margin-top:6px">${temps}</div>` : ""}
       ${!p.printing && p.online && p.end_photo ? `<div class="m" style="margin-top:4px">Letztes Endfoto: ${new Date(p.end_photo * 1000).toLocaleString("de-DE", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})}</div>` : ""}
       <div class="btns">
@@ -85,6 +94,7 @@ function draw() {
         ${p.paused ? `<button data-a="resume" data-p="${p.id}">▶ Weiter</button>` : ""}
         ${p.printing || p.paused ? `<button class="red" data-a="stop" data-p="${p.id}">■ Abbrechen</button>` : ""}
         ${p.has_light && p.online && p.light != null ? `<button data-a="${p.light ? "light_off" : "light_on"}" data-p="${p.id}" title="Licht ${p.light ? "aus" : "an"}">💡 ${p.light ? "Licht aus" : "Licht an"}</button>` : ""}
+        ${p.type === "moonraker" && p.online && !p.printing && !p.paused ? `<button data-feedtoggle="${p.id}">🧵 Filament</button>` : ""}
         ${p.camera && p.online ? `<button data-cam="${p.id}">📷 Bild</button>` : ""}
         ${p.end_photo ? `<button data-end="${p.id}">Endfoto</button>` : ""}
         ${p.power ? (p.plug_on === false || !p.online ? `<button data-a="power_on" data-p="${p.id}" style="margin-left:auto">⏻ Einschalten</button>`
@@ -105,6 +115,7 @@ function draw() {
   bind();
 }
 let armed = null;
+const FEED = {};          // Drucker → Laden/Entladen-Liste offen
 function bind() {
   document.querySelectorAll("[data-a]").forEach(b => b.onclick = async () => {
     const a = b.dataset.a, pid = b.dataset.p, key = a + pid;
@@ -121,6 +132,15 @@ function bind() {
              power_off: "Wird ausgeschaltet …", light_on: "Licht an", light_off: "Licht aus"}[a] || "OK");
       setTimeout(poll, 800);
     } catch (e) { toast(e.message); }
+  });
+  document.querySelectorAll("[data-feedtoggle]").forEach(b => b.onclick = () => { FEED[b.dataset.feedtoggle] = !FEED[b.dataset.feedtoggle]; draw(); });
+  document.querySelectorAll("[data-feed]").forEach(b => b.onclick = async () => {
+    const a = b.dataset.feed, pid = b.dataset.p, h = b.dataset.h, key = a + pid + h;
+    if (armed !== key) { armed = key; b.textContent = a === "load" ? "Wirklich laden?" : "Wirklich entladen?"; b.classList.add("red");
+      setTimeout(() => { if (armed === key) { armed = null; draw(); } }, 5000); return; }
+    armed = null;
+    try { const r = await api("control", {printer: pid, action: a, head: +h}); toast(r.message || "OK"); FEED[pid] = false; setTimeout(poll, 800); }
+    catch (e) { toast(e.message); draw(); }
   });
   document.querySelectorAll("[data-q]").forEach(b => b.onclick = async () => {
     try { const r = await api("queue", {id: b.dataset.q, action: b.dataset.qa}); toast(r.message || "OK"); poll(); } catch (e) { toast(e.message); }
