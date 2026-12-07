@@ -622,6 +622,14 @@ class MoonrakerPrinter(BasePrinter):
         if not self.online:
             pend[n] = cmds
             log.info("[%s] Kopf %s: U1 aus – wird beim Einschalten eingestellt", self.id, key)
+            orca = getattr(self, "orca", None)
+            if orca and len(cmds) > 1:          # damit OrcaSlicers Filament-Sync die Zuweisung auch jetzt schon sieht
+                try:
+                    kv = dict(x.split("=", 1) for x in cmds[1].split()[1:])
+                    orca.note_assignment(self, n, spool, kv.get("VENDOR", ""), kv.get("FILAMENT_TYPE", ""),
+                                         kv.get("FILAMENT_COLOR_RGBA", ""))
+                except Exception as e:
+                    log.debug("[%s] Orca-Zwischenspeicher: %s", self.id, e)
             return f"{self.name} ist aus – der Kopf wird beim nächsten Einschalten eingestellt"
         with self.lock:
             busy = ((self.status_data.get("print_stats") or {}).get("state") or "") in ("printing", "paused")

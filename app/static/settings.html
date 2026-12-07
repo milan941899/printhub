@@ -1740,6 +1740,8 @@ function pcDraw() {
           ${pcf(i, "shelly", "Shelly-Steckdose", "IP der Steckdose für Strommessung (optional)")}
           ${pcf(i, "camera_url", "Eigene Kamera", "z. B. go2rtc-Schnappschuss-URL (optional, sonst Druckerkamera)")}
           ${bambu ? "" : pcf(i, "light_pin", "Licht-Ausgang", "Klipper: z. B. caselight oder „led cavity_led“")}
+          ${bambu || !p.id ? "" : `<div class="d small" style="padding:4px 0 8px">📥 <b>Adresse für OrcaSlicer</b> (Drucker kann aus sein – PrintHub nimmt Dateien an und schaltet ein):
+            <code style="user-select:all">${esc(location.protocol + "//" + location.host)}/mr/${esc(p.id)}</code></div>`}
           ${bambu ? "" : pcf(i, "api_key", "Moonraker-API-Schlüssel", p.api_key_set ? "gespeichert – leer = behalten" : "nur falls nötig", 'autocomplete="new-password"', "password")}
           ${pcf(i, "track_usage", "Verbrauch an Spoolman buchen", "Aus, wenn der Drucker selbst bucht (z. B. SpoolLink)", "", "check")}
           ${bambu ? "" : pcf(i, "auto_assign", "Spulen per RFID zuordnen", "Erkennt der Drucker eine Original-Rolle, sucht PrintHub die passende Spule im Lager", "", "check")}

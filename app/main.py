@@ -40,6 +40,7 @@ from . import settings as settingsmod
 from .shelly import Shelly
 from . import labelprint
 from . import aiscan          # KI-Etiketterkennung (Google Gemini, optional)
+from .orca_proxy import OrcaProxy
 from concurrent.futures import ThreadPoolExecutor as _TPE
 _AI_POOL = _TPE(max_workers=2)
 from .spoolman import Spoolman
@@ -224,6 +225,9 @@ def _tg_status():
 
 telegram = Telegram(settings, TG_INBOX, _tg_status)
 power = Power(settings, printers, bambuddy, notifier, os.path.join(DATA_DIR, "nachtruhe", "zustand.json"))
+orca = OrcaProxy(printers, store, power, notifier, DATA_DIR)
+for _p in printers.values():
+    _p.orca = orca
 kguard = KlipperGuard(printers, plate, power, notifier, store, nachtruhe, read_env, lambda: _plans(), lambda d: _plans_save(d),
                       lambda: _wcfg(), lambda *a: _qlog(*a))
 fwcheck = FwCheck(store, printers, notifier, settings)
@@ -612,6 +616,9 @@ class NoCacheMiddleware(BaseHTTPMiddleware):
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         path = request.url.path
+        # Stellvertreter für OrcaSlicer (/mr/<drucker>/…): Orca kann sich nicht anmelden → im Heimnetz frei
+        if path.startswith("/mr/") and not _is_external(request.client.host if request.client else ""):
+            return await call_next(request)
         if path in OPEN_PATHS or not _needs_pin(request) or request.headers.get("x-printhub-token") == INTERNAL_TOKEN:
             return await call_next(request)
         tok = settings.auth_token()
@@ -2619,6 +2626,35 @@ MANIFEST = {
               {"src": "/static/icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}],
     "shortcuts": [{"name": "Lager", "url": "/lager"}, {"name": "Verlauf", "url": "/verlauf"}, {"name": "Statistik", "url": "/statistik"}],
 }
+
+
+async def mr_proxy(request):
+    """OrcaSlicer ↔ Klipper-Drucker über PrintHub: an = durchreichen, aus = PrintHub antwortet/nimmt Dateien an."""
+    pid = request.path_params["pid"]
+    path = request.path_params.get("path", "") or ""
+    p = orca.printer(pid)
+    if not p:
+        return JSONResponse({"error": {"code": 404, "message": f"Kein Klipper-Drucker „{pid}“"}}, status_code=404)
+    q = request.url.query
+    if p.online:
+        body = await request.body()
+        try:
+            status, hdrs, content = await run_in_threadpool(orca.forward, p, request.method, path, q, dict(request.headers), body)
+        except Exception as e:
+            return JSONResponse({"error": {"code": 502, "message": f"{p.name} antwortet nicht: {e}"}}, status_code=502)
+        return Response(content, status_code=status, headers=hdrs)
+    clean = path.strip("/")
+    if request.method == "POST" and clean in ("server/files/upload", "api/files/local"):
+        form = await request.form()
+        f = form.get("file")
+        if f is None or not hasattr(f, "read"):
+            return JSONResponse({"error": {"code": 400, "message": "keine Datei"}}, status_code=400)
+        data = await f.read()
+        start = str(form.get("print", "")).strip().lower() in ("true", "1", "yes", "on")
+        res = await run_in_threadpool(orca.accept_upload, p, f.filename, data, start, clean.startswith("api/"))
+        return JSONResponse(res, status_code=201)
+    status, js = orca.offline_answer(p, request.method, path, q)
+    return JSONResponse(js, status_code=status)
 
 
 async def manifest(request):
@@ -5030,6 +5066,8 @@ app = Starlette(
         Route("/api/nfc/{sid:int}", api_nfc_mark, methods=["POST", "DELETE"]),
         Route("/api/progress", api_progress),
         Route("/manifest.webmanifest", manifest),
+        Route("/mr/{pid}", mr_proxy, methods=["GET", "POST", "PUT", "DELETE"]),
+        Route("/mr/{pid}/{path:path}", mr_proxy, methods=["GET", "POST", "PUT", "DELETE"]),
         Route("/sw.js", service_worker),
         Route("/api/labels/preview.png", api_label_preview),
         Route("/api/labels/print", api_label_print, methods=["POST"]),

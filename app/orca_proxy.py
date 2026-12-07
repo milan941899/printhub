@@ -1,0 +1,188 @@
+"""PrintHub als „Stellvertreter“ für einen Klipper-Drucker (Snapmaker U1) gegenüber OrcaSlicer.
+
+In Orca trägt man als Drucker-Adresse  http://<printhub>:8095/mr/<kürzel>  ein.
+- Drucker an:  alles wird 1:1 an Moonraker durchgereicht (Orca merkt keinen Unterschied).
+- Drucker aus: PrintHub antwortet selbst –
+    * Filament-Sync: letzte bekannte Belegung der Köpfe (print_task_config) plus alles, was seitdem
+      in PrintHub zugewiesen wurde (NFC/Lager),
+    * Hochladen: Datei annehmen, Drucker über die Steckdose einschalten, warten bis Klipper bereit ist,
+      Datei hochladen und (bei „Hochladen und drucken“) in die Warteschlange – der Druckwächter startet.
+"""
+import logging
+import os
+import re
+import threading
+import time
+
+import requests
+
+log = logging.getLogger("printhub.orca")
+
+HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
+       "proxy-authorization", "proxy-authenticate", "accept-encoding", "cookie"}
+CACHE_OBJS = ("print_task_config", "filament_detect")
+
+
+class OrcaProxy:
+    def __init__(self, printers, store, power, notifier, data_dir):
+        self.printers, self.store, self.power, self.notifier = printers, store, power, notifier
+        self.inbox = os.path.join(data_dir, "orca-eingang")
+        os.makedirs(self.inbox, exist_ok=True)
+        self.lock = threading.Lock()
+        self.jobs = {}                 # pid -> laufender Einschalt-/Hochlade-Vorgang
+        threading.Thread(target=self._cache_loop, daemon=True).start()
+
+    # ---------- Zwischenspeicher der Kopf-Belegung (übersteht Neustarts) ----------
+    def _cache(self, pid):
+        return self.store.data.setdefault("orca_cache", {}).setdefault(pid, {})
+
+    def _cache_loop(self):
+        while True:
+            time.sleep(20)
+            for p in list(self.printers.values()):
+                if p.type != "moonraker" or not p.online:
+                    continue
+                try:
+                    with p.lock:
+                        st = dict(p.status_data or {})
+                    c, changed = self._cache(p.id), False
+                    for o in CACHE_OBJS:
+                        if st.get(o) is not None and c.get(o) != st[o]:
+                            c[o], changed = st[o], True
+                    if changed:
+                        self._save()
+                except Exception as e:
+                    log.debug("[%s] Orca-Zwischenspeicher: %s", p.id, e)
+
+    def _save(self):
+        with self.store.lock:
+            self.store._save()
+
+    def note_assignment(self, p, n, spool, vendor, ftype, rgba):
+        """Zuweisung bei ausgeschaltetem Drucker → im Zwischenspeicher vermerken, damit der Filament-Sync sie sieht."""
+        c = self._cache(p.id).setdefault("print_task_config", {})
+        for k, v, d in (("filament_vendor", vendor, ""), ("filament_type", ftype, ""), ("filament_sub_type", "NONE", "NONE"),
+                        ("filament_color_rgba", rgba, ""), ("filament_official", False, False), ("filament_exist", True, True)):
+            arr = list(c.get(k) or [])
+            while len(arr) < p.channels:
+                arr.append(d)
+            arr[n] = v
+            c[k] = arr
+        self._save()
+
+    # ---------- Anfragen ----------
+    def printer(self, pid):
+        p = self.printers.get(pid)
+        return p if p and p.type == "moonraker" else None
+
+    def forward(self, p, method, path, query, headers, body):
+        h = {k: v for k, v in headers.items() if k.lower() not in HOP}
+        h.update(p.headers)
+        url = p.base + "/" + path.lstrip("/") + (("?" + query) if query else "")
+        r = requests.request(method, url, headers=h, data=body, timeout=(5, 300), allow_redirects=False)
+        out = {k: v for k, v in r.headers.items() if k.lower() not in HOP | {"content-encoding"}}
+        return r.status_code, out, r.content
+
+    def offline_answer(self, p, method, path, query):
+        """Antwort bei ausgeschaltetem Drucker (nur das, was Orca zum Verbinden und Synchronisieren braucht)."""
+        path = "/" + path.lstrip("/")
+        msg = f"{p.name} ist aus – PrintHub nimmt Dateien an und schaltet ihn zum Drucken ein"
+        if path == "/api/version":
+            return 200, {"api": "0.1", "server": "1.5.0", "text": "OctoPrint (PrintHub)"}
+        if path == "/server/info":
+            return 200, {"result": {"klippy_connected": True, "klippy_state": "ready", "moonraker_version": "printhub",
+                                    "components": ["file_manager", "job_queue"], "warnings": [msg]}}
+        if path == "/printer/info":
+            return 200, {"result": {"state": "ready", "state_message": msg, "hostname": p.id,
+                                    "software_version": "printhub"}}
+        if path == "/printer/objects/list":
+            return 200, {"result": {"objects": list(CACHE_OBJS)}}
+        if path == "/printer/objects/query":
+            names = [q.split("=")[0] for q in (query or "").split("&") if q]
+            c = self._cache(p.id)
+            st = {n: c[n] for n in names if n in c}
+            return 200, {"result": {"eventtime": time.time(), "status": st}}
+        if path == "/server/files/roots":
+            return 200, {"result": [{"name": "gcodes", "path": "/gcodes", "permissions": "rw"}]}
+        return 503, {"error": {"code": 503, "message": msg}}
+
+    # ---------- Hochladen bei ausgeschaltetem Drucker ----------
+    def accept_upload(self, p, filename, data, start, octo):
+        fn = re.sub(r"[\\\\/]+", "_", os.path.basename(filename or "orca.gcode")).strip() or "orca.gcode"
+        path = os.path.join(self.inbox, f"{p.id}__{fn}")
+        with open(path, "wb") as f:
+            f.write(data)
+        log.info("[%s] Orca-Datei angenommen (%s, %.1f MB, drucken=%s) – Drucker ist aus", p.id, fn, len(data) / 1e6, start)
+        threading.Thread(target=self._deliver, args=(p, fn, path, start), daemon=True).start()
+        if octo:
+            return {"done": True, "files": {"local": {"name": fn, "origin": "local"}}}
+        return {"result": {"item": {"path": fn, "root": "gcodes"}, "print_started": False,
+                           "print_queued": bool(start), "action": "create_file"}}
+
+    def _deliver(self, p, fn, path, start):
+        with self.lock:
+            if self.jobs.get(p.id):
+                self.jobs[p.id].append((fn, path, start))
+                return
+            self.jobs[p.id] = [(fn, path, start)]
+        try:
+            self._notify(p, f"{p.name}: Datei von Orca angenommen 📥",
+                         f"„{fn}“ – {p.name} wird eingeschaltet, dann {'startet der Druckwächter' if start else 'liegt sie am Drucker'}.")
+            if not p.online:
+                try:
+                    self.power.switch(p, True, reason="Datei von Orca")
+                except Exception as e:
+                    raise RuntimeError(f"Einschalten nicht möglich: {e}")
+            end = time.time() + 360
+            while time.time() < end and not self._ready(p):
+                time.sleep(5)
+            if not self._ready(p):
+                raise RuntimeError("nach 6 Minuten noch nicht bereit")
+            time.sleep(5)
+            while True:
+                with self.lock:
+                    batch = self.jobs.get(p.id) or []
+                    self.jobs[p.id] = []
+                if not batch:
+                    break
+                for fn_, path_, start_ in batch:
+                    self._upload(p, fn_, path_, start_)
+        except Exception as e:
+            log.warning("[%s] Orca-Datei nicht zugestellt: %s", p.id, e)
+            self._notify(p, f"{p.name}: Datei von Orca nicht zugestellt ⚠", f"„{fn}“: {e}. Die Datei liegt in PrintHub "
+                         f"(orca-eingang) – nach dem Einschalten in Orca nochmal senden.", prio="high")
+        finally:
+            with self.lock:
+                self.jobs.pop(p.id, None)
+
+    def _ready(self, p):
+        if not p.online:
+            return False
+        try:
+            r = requests.get(p.base + "/server/info", headers=p.headers, timeout=5)
+            return (r.json().get("result") or {}).get("klippy_state") == "ready"
+        except Exception:
+            return False
+
+    def _upload(self, p, fn, path, start):
+        with open(path, "rb") as f:
+            r = requests.post(p.base + "/server/files/upload", headers=p.headers,
+                              files={"file": (fn, f, "application/octet-stream")}, data={"root": "gcodes"}, timeout=300)
+        r.raise_for_status()
+        log.info("[%s] Orca-Datei hochgeladen: %s", p.id, fn)
+        if start:
+            p.queue_add([fn])
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        self._notify(p, f"{p.name}: Datei ist am Drucker ✓",
+                     f"„{fn}“ " + ("liegt in der Warteschlange – der Druckwächter startet den Druck." if start
+                                   else "wurde hochgeladen (nur hochladen, kein Start)."))
+
+    def _notify(self, p, title, text, prio="default"):
+        try:
+            if self.notifier:
+                self.notifier.send("queue_add", title, text, "inbox_tray", prio)
+        except Exception as e:
+            log.debug("Orca-Meldung: %s", e)
