@@ -675,6 +675,11 @@ class KlipperGuard:
     def _start_file(self, p, job):
         self._s(p)["released_until"] = time.time() + 180     # dieser Start ist erlaubt (Prüfung beim Druckbeginn)
         self.push_park(p, job.get("filename"))
+        hook = getattr(p, "orca_send", None)          # Optionen aus dem Orca-Sendefenster (wirft, wenn nicht übernommen)
+        if hook:
+            note = hook.apply_prefs(p, job.get("filename"))
+            if note:
+                self._log(p, note)
         lk = (self._s(p)["lock"] or {})
         if lk.get("lock"):
             p.release_start(job["filename"])

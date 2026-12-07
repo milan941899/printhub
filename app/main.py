@@ -2681,6 +2681,21 @@ async def _mr_handle(request, pid, path):
         return RedirectResponse("/", status_code=302)
     if p.online:
         body = await request.body()
+        if request.method == "POST" and path.strip("/") == "printer/print/start":
+            # Optionen aus dem PrintHub-Sendefenster (Leveling, Köpfe …) vor dem Start setzen
+            fn = request.query_params.get("filename") or ""
+            if not fn:
+                try:
+                    b = json.loads(body or b"{}")
+                    fn = (b.get("params") or {}).get("filename") or b.get("filename") or ""
+                except Exception:
+                    fn = ""
+            try:
+                await run_in_threadpool(orca_send.apply_prefs, p, fn)
+            except Exception as e:
+                log.warning("[%s] Optionen vor dem Start: %s", p.id, e)
+                notifier.send("error", f"{p.name}: Druck nicht gestartet ⚠", f"„{fn}“: {e}", "warning", "high")
+                return JSONResponse({"error": {"code": 400, "message": f"PrintHub: {e}"}}, status_code=400)
         try:
             status, hdrs, content = await run_in_threadpool(orca.forward, p, request.method, path, q, dict(request.headers), body)
         except Exception as e:
@@ -2714,7 +2729,25 @@ async def _mr_handle(request, pid, path):
 # ---------- Sendefenster des PrintHub-Orca-Plugins ----------
 orca_send = OrcaSend(printers, store, spoolman, lambda p, k, sid: _assign_slot(p, k, sid), lambda: _mr_default(),
                      DATA_DIR, STATIC)
-ORCA_PLUGIN_VERSION = "1.0.0"
+for _p in printers.values():
+    _p.orca_send = orca_send
+
+
+def _chamber_for(p, materials):
+    """Abluft-Ziel für die Materialien eines Auftrags (wie die Abluft-Automatik rechnet)."""
+    best = None
+    for m in materials or []:
+        mat = (m or "").upper().replace("+", "").split(" ")[0]
+        grp = next((g for g, names in CHAMBER_GROUPS if mat in names), "pla" if not mat else "petg")
+        t = int(getattr(p, "chamber_cfg", {}).get(grp, CHAMBER_DEF[grp]))
+        if best is None or t < best[0]:
+            best = (t, mat or "?")
+    return {"auto": bool(getattr(p, "chamber_auto", False)), "target": best[0] if best else None,
+            "material": best[1] if best else ""}
+
+
+orca_send.chamber_target_for = _chamber_for
+ORCA_PLUGIN_VERSION = "1.1.0"
 
 
 async def api_orca(request):
@@ -4347,6 +4380,12 @@ def _set_fan_mode(p, mode):
 def _fan_auto_active(p):
     """Automatik an: für diesen Druck per „Auto“-Knopf, sonst dauerhaft laut Druckereinstellungen – außer von Hand gestellt."""
     mode = _fan_mode(p)
+    if mode is None:
+        try:     # im Orca-Sendefenster für diesen Druck „Voreinstellung des U1“ gewählt
+            if orca_send.chamber_mode(p, (store.get_job(p.id) or {}).get("filename")) == "printer":
+                return False
+        except Exception:
+            pass
     return mode == "auto" or (mode is None and bool(getattr(p, "chamber_auto", False)))
 
 

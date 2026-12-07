@@ -17,6 +17,7 @@
 
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -73,6 +74,25 @@ def _excerpt(path):
     return head.decode("utf-8", "ignore"), tail.decode("utf-8", "ignore")
 
 
+RE_MESH = re.compile(rb"(?mi)^(BED_MESH_CALIBRATE\b)([^\r\n]*)")
+RE_MESH_ARGS = re.compile(rb"(?i)\s+(mesh_min|mesh_max|PROBE_COUNT|ADAPTIVE|ADAPTIVE_MARGIN)=\S+")
+
+
+def full_bed(path):
+    """Bett ganz statt nur im Modellbereich abtasten: Bereichsangaben aus BED_MESH_CALIBRATE entfernen
+    (der U1 nimmt dann seinen vollen Bereich aus der Konfiguration)."""
+    with open(path, "rb") as f:
+        data = f.read()
+
+    def repl(m):
+        return m.group(1) + RE_MESH_ARGS.sub(b"", m.group(2)) + b" ; PrintHub: ganzes Bett"
+    new, n = RE_MESH.subn(repl, data)
+    if n:
+        with open(path, "wb") as f:
+            f.write(new)
+    return n
+
+
 class SendWindow:
     """Ein Sendevorgang: Fenster öffnen, Nachrichten der Seite beantworten, auf Senden/Abbrechen warten."""
 
@@ -83,9 +103,10 @@ class SendWindow:
         self.error = ""
         self.window = None
 
-    def check(self):
+    def check(self, mapping=None):
         head, tail = _excerpt(self.gcode_path)
-        return self.hub.call("check", {"head": head, "tail": tail, "filename": self.filename}, timeout=30)
+        return self.hub.call("check", {"head": head, "tail": tail, "filename": self.filename,
+                                       "mapping": mapping or {}}, timeout=30)
 
     def open(self, data):
         page = self.hub.call("page")
@@ -126,10 +147,14 @@ class SendWindow:
                     raise RuntimeError("unbekannte Aktion")
                 self.post({"kind": "api", "id": m.get("id"), "ok": True, "data": self.hub.call(path, m.get("body") or {})})
             elif act == "refresh":
-                self.post({"kind": "data", "data": self.check()})
+                self.post({"kind": "data", "data": self.check(m.get("mapping"))})
             elif act == "send":
+                prefs = m.get("prefs") or {}
+                if prefs.get("leveling") and prefs.get("mesh") == "full":
+                    full_bed(self.gcode_path)
                 self.hub.call("job", {"filename": self.filename, "printer": m.get("printer") or "",
-                                      "prefs": m.get("prefs") or {}, "warnings": m.get("warnings") or []})
+                                      "prefs": prefs, "mapping": m.get("mapping") or {},
+                                      "warnings": m.get("warnings") or []})
                 self.result = "send"
                 self.done.set()
         except Exception as e:

@@ -95,10 +95,42 @@ def parse_job(head, tail):
     layers = _cfg(head, "total layer number") or _cfg(text, "total layers count")
     changes = _cfg(text, "total filament change") or _cfg(text, "total toolchanges")
     printer = _cfg(text, "printer_model") or _cfg(text, "printer_settings_id") or ""
+    mesh = None
+    mm = re.search(r"^BED_MESH_CALIBRATE\b[^\n]*mesh_min=([-\d.]+),([-\d.]+)[^\n]*mesh_max=([-\d.]+),([-\d.]+)", head or "", re.M | re.I)
+    if mm:
+        x0, y0, x1, y1 = (float(v) for v in mm.groups())
+        mesh = {"w": round(abs(x1 - x0)), "h": round(abs(y1 - y0))}
     return {"filaments": fils, "grams": round(sum(f["grams"] for f in fils), 1), "seconds": secs,
             "layers": int(_nums(layers)[0]) if _nums(layers) else None,
             "changes": int(_nums(changes)[0]) if _nums(changes) else None,
-            "thumbnail": thumb, "printer_model": printer.strip('"')}
+            "thumbnail": thumb, "printer_model": printer.strip('"'), "mesh": mesh}
+
+
+DEFAULT_PREFS = {"leveling": True, "mesh": "model", "flow": False, "flow_heads": [0, 1, 2, 3], "timelapse": False,
+                 "noodle": True, "noodle_sen": "low", "clean_bed": True, "clean_bed_sen": "low",
+                 "entangle": False, "entangle_sen": "medium", "refill": True, "refill_any_color": False,
+                 "light_off": False, "chamber": "auto"}
+SEN2 = ("low", "high")
+SEN3 = ("low", "medium", "high")
+
+
+def clean_prefs(raw, base=None):
+    """Nur bekannte Schlüssel mit gültigen Werten übernehmen."""
+    out = dict(base or DEFAULT_PREFS)
+    raw = raw if isinstance(raw, dict) else {}
+    for k in ("leveling", "flow", "timelapse", "noodle", "clean_bed", "entangle", "refill", "refill_any_color", "light_off"):
+        if k in raw:
+            out[k] = bool(raw[k])
+    if raw.get("mesh") in ("model", "full"):
+        out["mesh"] = raw["mesh"]
+    if raw.get("chamber") in ("auto", "printer"):
+        out["chamber"] = raw["chamber"]
+    for k, allowed in (("noodle_sen", SEN2), ("clean_bed_sen", SEN2), ("entangle_sen", SEN3)):
+        if raw.get(k) in allowed:
+            out[k] = raw[k]
+    if isinstance(raw.get("flow_heads"), list):
+        out["flow_heads"] = sorted({int(h) for h in raw["flow_heads"] if str(h).isdigit() and 0 <= int(h) < 8})
+    return out
 
 
 class OrcaSend:
@@ -158,25 +190,187 @@ class OrcaSend:
                           "spool": self._spool_out(by_id.get(sid)) if sid else None,
                           "printer_material": sl.get("material") or "", "printer_color": sl.get("color") or ""})
         stock = [self._spool_out(s) for s in spools if (s.get("remaining") is None or s["remaining"] > 0)]
+        used = [f for f in job["filaments"] if f["used"]]
+        auto = self.auto_mapping(used, heads)
+        mapping = self._mapping(body.get("mapping"), used, len(heads))
         for f in job["filaments"]:
+            f["head"] = mapping.get(f["id"], f["id"])
             f.update(self._judge(f, heads, stock))
         st = p.status() if p.online else {}
         printer = {"id": p.id, "name": p.name, "online": bool(p.online),
                    "state": st.get("state") or ("aus" if not p.online else ""),
-                   "printing": bool(st.get("printing")), "job": st.get("job") or "",
-                   "queue": len([q for q in (self.store.data.get("queue") or []) if q.get("pid") == p.id]) if isinstance(self.store.data.get("queue"), list) else 0}
+                   "printing": bool(st.get("printing")), "job": st.get("job") or ""}
         return {"printer": printer, "heads": heads, "job": job, "spools": stock,
+                "mapping": {str(k): v for k, v in mapping.items()},
+                "auto_mapping": {str(k): v for k, v in auto.items()},
+                "prefs": self.prefs_for(p, body.get("prefs")),
+                "chamber": self.chamber_info(p, [f["type"] for f in used]),
                 "name": os.path.basename(body.get("filename") or "")}
+
+    @staticmethod
+    def _mapping(raw, used, n_heads):
+        """Gewählte Zuordnung Filament → Kopf (ohne Angabe: Filament n auf Kopf n). Doppelte Köpfe werden nicht übernommen."""
+        out, taken = {}, set()
+        raw = raw if isinstance(raw, dict) else {}
+        for f in used:
+            h = raw.get(str(f["id"]), raw.get(f["id"]))
+            try:
+                h = int(h)
+            except (TypeError, ValueError):
+                h = None
+            if h is not None and 0 <= h < n_heads and h not in taken:
+                out[f["id"]] = h
+                taken.add(h)
+        for f in used:
+            if f["id"] not in out:
+                h = f["id"] if f["id"] < n_heads and f["id"] not in taken else next((i for i in range(n_heads) if i not in taken), f["id"])
+                out[f["id"]] = h
+                taken.add(h)
+        return out
+
+    @staticmethod
+    def auto_mapping(used, heads):
+        """Je Filament der Kopf mit gleichem Material und ähnlichster Farbe (Rolle in PrintHub, sonst Meldung des U1)."""
+        pairs = []
+        for f in used:
+            for h in heads:
+                sp = h["spool"] or {}
+                mat = sp.get("material") or h.get("printer_material") or ""
+                col = sp.get("color") or h.get("printer_color") or ""
+                if not mat or base_mat(mat) != base_mat(f["type"]):
+                    continue
+                d = _dist(_hex(col), f["color"]) if col and f["color"] else 300
+                pairs.append((d, 0 if h["n"] == f["id"] else 1, f["id"], h["n"]))
+        out, used_f, used_h = {}, set(), set()
+        for d, _, fid, hn in sorted(pairs):
+            if fid in used_f or hn in used_h:
+                continue
+            out[fid] = hn
+            used_f.add(fid)
+            used_h.add(hn)
+        return out
+
+    # ---------- Optionen ----------
+    def device_prefs(self, p):
+        """Aktuelle Einstellungen am U1 (Überwachung, Nachfüllen, Licht) – nur wenn er an ist."""
+        if not p.online:
+            return {}
+        try:
+            st = p._api("GET", "/printer/objects/query", params={"print_task_config": "", "defect_detection": ""}, timeout=5)
+            st = (st or {}).get("status") or {}
+        except Exception as e:
+            log.debug("[%s] Einstellungen am U1 nicht gelesen: %s", p.id, e)
+            return {}
+        tc, dd = st.get("print_task_config") or {}, st.get("defect_detection") or {}
+        out = {}
+        if "auto_replenish_filament" in tc:
+            out["refill"] = bool(tc["auto_replenish_filament"])
+        if "replenish_ignore_color" in tc:
+            out["refill_any_color"] = bool(tc["replenish_ignore_color"])
+        if "filament_entangle_detect" in tc:
+            out["entangle"] = bool(tc["filament_entangle_detect"])
+        if tc.get("filament_entangle_sen") in SEN3:
+            out["entangle_sen"] = tc["filament_entangle_sen"]
+        if "end_led_turn_off" in tc:
+            out["light_off"] = bool(tc["end_led_turn_off"])
+        for k in ("noodle", "clean_bed"):
+            sec = dd.get(k) or {}
+            if "enable" in sec:
+                out[k] = bool(sec["enable"]) and bool(dd.get("main_enable", True))
+            if sec.get("sensitivity") in SEN2:
+                out[k + "_sen"] = sec["sensitivity"]
+        return out
+
+    def prefs_for(self, p, raw=None):
+        """Vorauswahl: zuletzt im Fenster gewählt, sonst wie am Drucker eingestellt, sonst Standard."""
+        base = dict(DEFAULT_PREFS)
+        base.update(self.device_prefs(p))
+        last = (self.store.data.get("orca_prefs") or {}).get(p.id)
+        if last:
+            base = clean_prefs(last, base)
+        return clean_prefs(raw, base) if raw else base
+
+    def chamber_info(self, p, materials):
+        fn = getattr(self, "chamber_target_for", None)
+        try:
+            return fn(p, materials) if fn else None
+        except Exception:
+            return None
+
+    def chamber_mode(self, p, filename):
+        """Für den laufenden Druck im Fenster gewählte Abluft: "printer" = U1-Voreinstellung, sonst None."""
+        job = (self.store.data.get("orca_jobs") or {}).get(os.path.basename(filename or ""))
+        if job and (not job.get("printer") or job.get("printer") == p.id):
+            return (job.get("prefs") or {}).get("chamber")
+        return None
+
+    def apply_prefs(self, p, filename):
+        """Vor dem Druckstart: im Fenster gewählte Optionen an den U1 senden und zurücklesen.
+        Ohne Auswahl aus dem Fenster passiert nichts. Wirft RuntimeError, wenn der U1 sie nicht übernimmt."""
+        fn = os.path.basename(filename or "")
+        job = (self.store.data.get("orca_jobs") or {}).get(fn)
+        if not job or (job.get("printer") and job["printer"] != p.id) or p.type != "moonraker":
+            return None
+        pr = clean_prefs(job.get("prefs"))
+        mapping = {int(k): int(v) for k, v in (job.get("mapping") or {}).items()}
+        n = getattr(p, "channels", 4)
+        heads_used = sorted(set(mapping.values())) if mapping else []
+        cmds = [f"SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER={l} MAP_EXTRUDER={h}" for l, h in sorted(mapping.items()) if 0 <= h < n]
+        if heads_used:
+            cmds.append("SET_PRINT_USED_EXTRUDERS EXTRUDERS=" + ",".join(map(str, heads_used)))
+        fh = [h for h in pr["flow_heads"] if h < n and (not heads_used or h in heads_used)]
+        flow = pr["flow"] and bool(fh)
+        cmds.append("SET_PRINT_PREFERENCES BED_LEVEL=%d FLOW_CALIBRATE=%d FLOW_CALIBRATE_EXTRUDERS=%s TIME_LAPSE_CAMERA=%d "
+                    "AUTO_REPLENISH_FILAMENT=%d REPLENISH_IGNORE_COLOR=%d FILAMENT_ENTANGLE_DETECT=%d "
+                    "FILAMENT_ENTANGLE_SEN=%s END_LED_TURN_OFF=%d"
+                    % (pr["leveling"], flow, ",".join(map(str, fh)) or "-1", pr["timelapse"], pr["refill"],
+                       pr["refill_any_color"], pr["entangle"], pr["entangle_sen"], pr["light_off"]))
+        p.gcode("\n".join(cmds), timeout=20)
+        notes = []
+        try:
+            p.gcode("DEFECT_DETECTION_CONFIG MAIN_ENABLE=1 NOODLE_ENABLE=%d NOODLE_SENSITIVITY=%s CLEAN_BED_ENABLE=%d "
+                    "CLEAN_BED_SENSITIVITY=%s" % (pr["noodle"], pr["noodle_sen"], pr["clean_bed"], pr["clean_bed_sen"]), timeout=15)
+        except Exception as e:
+            notes.append(f"Überwachung nicht gesetzt: {e}")
+        # Zurücklesen – Druck startet nur, wenn der U1 die Auswahl wirklich übernommen hat
+        st = p._api("GET", "/printer/objects/query", params={"print_task_config": "", "defect_detection": ""}, timeout=8)
+        st = (st or {}).get("status") or {}
+        tc, dd = st.get("print_task_config") or {}, st.get("defect_detection") or {}
+        bad = []
+        if tc.get("auto_bed_leveling") is not None and bool(tc["auto_bed_leveling"]) != pr["leveling"]:
+            bad.append("Bett-Leveling")
+        if tc.get("time_lapse_camera") is not None and bool(tc["time_lapse_camera"]) != pr["timelapse"]:
+            bad.append("Zeitraffer")
+        if tc.get("flow_calibrate") is not None and bool(tc["flow_calibrate"]) != flow:
+            bad.append("Flow-Kalibrierung")
+        table = tc.get("extruder_map_table")
+        if mapping and isinstance(table, list) and any(l >= len(table) or table[l] != h for l, h in mapping.items()):
+            bad.append("Kopf-Zuordnung")
+        if not tc:
+            bad.append("keine Rückmeldung vom U1")
+        if bad:
+            raise RuntimeError("Der U1 hat die Auswahl nicht übernommen: " + ", ".join(bad))
+        noodle = (dd.get("noodle") or {}).get("enable")
+        if noodle is not None and bool(noodle) != pr["noodle"]:
+            notes.append("Spaghetti-Erkennung nicht übernommen")
+        job["applied"] = time.time()
+        with self.store.lock:
+            self.store._save()
+        txt = (f"Optionen gesetzt: Leveling {'an (' + ('ganzes Bett' if pr['mesh'] == 'full' else 'Modellbereich') + ')' if pr['leveling'] else 'aus'}"
+               f", Flow {'an' if flow else 'aus'}, Zeitraffer {'an' if pr['timelapse'] else 'aus'}"
+               + (", Köpfe " + ", ".join(f"F{l + 1}→K{h + 1}" for l, h in sorted(mapping.items())) if mapping else ""))
+        log.info("[%s] %s – %s%s", p.id, fn, txt, ("; " + "; ".join(notes)) if notes else "")
+        return txt
 
     def _judge(self, f, heads, stock):
         """Bewertung eines Filaments gegen den Kopf mit derselben Nummer + Vorschläge."""
-        out = {"head": f["id"], "status": "unused", "after": None, "missing": None, "suggest": [], "note": ""}
+        out = {"head": f.get("head", f["id"]), "status": "unused", "after": None, "missing": None, "suggest": [], "note": ""}
         if not f["used"]:
             return out
-        if f["id"] >= len(heads):
+        if out["head"] >= len(heads):
             out.update(status="nohead", note=f"Der U1 hat nur {len(heads)} Köpfe")
             return out
-        h = heads[f["id"]]
+        h = heads[out["head"]]
         sp = h["spool"]
         need = f["grams"] or 0
         if not sp:
@@ -238,8 +432,17 @@ class OrcaSend:
         now = time.time()
         for k in [k for k, v in jobs.items() if now - v.get("t", 0) > 7 * 86400]:
             jobs.pop(k, None)
-        jobs[fn] = {"t": now, "printer": body.get("printer") or "", "prefs": body.get("prefs") or {},
-                    "warnings": body.get("warnings") or []}
+        pid = body.get("printer") or ""
+        prefs = clean_prefs(body.get("prefs"))
+        mapping = {}
+        for k, v in (body.get("mapping") or {}).items():
+            try:
+                mapping[str(int(k))] = int(v)
+            except (TypeError, ValueError):
+                pass
+        jobs[fn] = {"t": now, "printer": pid, "prefs": prefs, "mapping": mapping, "warnings": body.get("warnings") or []}
+        if pid:
+            self.store.data.setdefault("orca_prefs", {})[pid] = prefs
         with self.store.lock:
             self.store._save()
         log.info("Orca-Sendefenster: „%s“ – Optionen %s%s", fn, jobs[fn]["prefs"],

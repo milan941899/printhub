@@ -55,7 +55,20 @@ hr{border:0;border-top:1px solid var(--border);margin:16px 0}
 .opts{display:flex;flex-wrap:wrap;gap:8px 22px;align-items:center}
 .opts label{display:flex;gap:8px;align-items:center;cursor:pointer}
 .opts input{width:18px;height:18px;accent-color:var(--green)}
-.opts .soon{font-size:11.5px;color:var(--muted);margin-left:auto}
+.more{padding:3px 9px;border-radius:8px;font-size:15px;line-height:1;letter-spacing:1px}
+.opts .right{margin-left:auto;display:flex;gap:8px;align-items:center}
+.opts .val{font-size:12px;color:var(--muted)}
+.hsel{background:none;border:0;padding:0;color:var(--text);font:inherit;font-size:16px;font-weight:600;display:flex;align-items:center;gap:4px;cursor:pointer}
+.hsel:hover{color:var(--green)}
+.row{display:flex;align-items:center;gap:10px;padding:9px 2px;border-bottom:1px solid var(--border)}
+.row:last-child{border-bottom:0}
+.row .tx{flex:1;min-width:0}.row .tx small{display:block;color:var(--muted);font-size:12px}
+.row input[type=checkbox]{width:18px;height:18px;accent-color:var(--green)}
+select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:5px 8px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.seg button{padding:12px 8px;display:flex;flex-direction:column;align-items:center;gap:4px}
+.seg button.on{border-color:var(--green);box-shadow:0 0 0 1px var(--green) inset;color:var(--green)}
+.sec{font-size:11px;letter-spacing:.12em;color:var(--muted);margin:14px 0 2px}
 #warnbox{margin-top:12px;background:var(--bad-bg);color:var(--bad);border-radius:10px;padding:8px 12px;font-size:13px;display:none}
 .go{display:flex;justify-content:center;margin-top:16px}
 #send{background:var(--green);border:0;color:#fff;font-size:17px;font-weight:600;padding:13px 46px;border-radius:12px}
@@ -91,14 +104,16 @@ hr{border:0;border-top:1px solid var(--border);margin:16px 0}
 <div id="cards"></div>
 <div class="tools">
   <button id="refresh"><svg class="i" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg> Neu laden</button>
-  <button id="auto"><svg class="i" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/></svg> Passende Rollen einsetzen</button>
+  <button id="automap"><svg class="i" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/></svg> Automatisch zuordnen</button>
+  <button id="auto"><svg class="i" viewBox="0 0 24 24"><path d="m16 3 4 4-4 4M20 7H4M8 21l-4-4 4-4M4 17h16"/></svg> Passende Rollen einsetzen</button>
+  <button id="prefsbtn"><svg class="i" viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg> Druckeinstellungen</button>
 </div>
 <hr>
 <div class="opts">
-  <label><input type="checkbox" id="o_level" checked> Bett-Leveling</label>
-  <label><input type="checkbox" id="o_flow"> Flow-Kalibrierung</label>
+  <label><input type="checkbox" id="o_level"> Bett-Leveling</label><button class="more" id="m_level" title="Bereich">···</button>
+  <label><input type="checkbox" id="o_flow"> Flow-Kalibrierung</label><button class="more" id="m_flow" title="Köpfe">···</button>
   <label><input type="checkbox" id="o_tl"> Zeitraffer</label>
-  <span class="soon" title="PrintHub merkt sich die Auswahl schon – angewendet wird sie mit der nächsten Ausbaustufe">Optionen: in Vorbereitung</span>
+  <span class="right"><span class="val" id="v_ch"></span>Abluft<button class="more" id="m_ch" title="Abluft">···</button></span>
 </div>
 <div id="warnbox"></div>
 <div class="go"><button id="send">An PrintHub senden</button></div>
@@ -111,12 +126,19 @@ hr{border:0;border-top:1px solid var(--border);margin:16px 0}
     <button id="pickclear">Kopf leeren</button><button id="pickclose">Zurück</button></div>
 </div></div>
 <div class="ov" id="prev"><div class="dlg" style="width:min(640px,100%)"><h3>Vorschau</h3><div class="muted" id="prevn" style="text-align:center;font-size:12.5px;margin-bottom:10px"></div><img id="big" alt=""><div style="text-align:center;margin-top:12px"><button id="prevclose">Zurück</button></div></div></div>
+<div class="ov" id="dlg"><div class="dlg">
+  <h3 id="dlgt"></h3><div class="muted" id="dlgs" style="text-align:center;font-size:12.5px"></div>
+  <div id="dlgb"></div>
+  <div style="text-align:center;margin-top:14px"><button id="dlgclose">Zurück</button></div>
+</div></div>
 <div id="busy"></div><div id="toast"></div>
 <script type="application/json" id="phdata">__PH_DATA__</script>
 
 <script>
 const HEAD_IMG = "__HEAD_IMG__".startsWith("__") ? "" : "__HEAD_IMG__";
 let D = null;           // Daten von PrintHub (check)
+let MAP = {};           // Filament → Kopf
+let PREFS = null;       // Optionen (bleiben beim Neuladen erhalten)
 const bridge = window.orca && window.orca.postMessage ? window.orca : null;
 const pending = {};
 let seq = 0;
@@ -186,7 +208,12 @@ function show(d) {
   $("prstate").innerHTML = `PrintHub<span class="dot" style="background:${col}"></span><span style="color:${col}">${esc(txt)}</span>`;
   const used = (j.filaments || []).filter(f => f.used);
   $("cards").innerHTML = used.map(card).join("") || `<div class="muted" style="grid-column:1/-1;text-align:center">Keine Filamente im G-Code gefunden.</div>`;
-  document.querySelectorAll(".card").forEach(c => c.onclick = e => { if (!e.target.closest(".sug")) openPick(+c.dataset.f); });
+  document.querySelectorAll(".card").forEach(c => c.onclick = e => { if (!e.target.closest(".sug") && !e.target.closest(".hsel")) openPick(+c.dataset.f); });
+  document.querySelectorAll(".hsel").forEach(b => b.onclick = () => openHead(+b.dataset.f));
+  MAP = Object.assign({}, d.mapping || {});
+  if (!PREFS) PREFS = Object.assign({}, d.prefs || {leveling: true, mesh: "model", flow: false, flow_heads: [0, 1, 2, 3], timelapse: false});
+  drawOpts();
+  $("automap").style.display = d.auto_mapping && Object.keys(d.auto_mapping).some(k => d.auto_mapping[k] !== (MAP[k] ?? +k)) ? "" : "none";
   document.querySelectorAll(".sug").forEach(b => b.onclick = () => doAssign(b.dataset.key, +b.dataset.sid));
   const probs = used.filter(f => !["ok", "unknown"].includes(f.status));
   const wb = $("warnbox");
@@ -224,7 +251,7 @@ function card(f) {
   return `<div class="card s-${f.status}" data-f="${f.id}">
     <div class="pill" style="background:${fc};color:${dark ? "#fff" : "#1b1b1b"}"><span class="n">[${f.id + 1}]</span>${esc(f.type || "?")}<span class="g">${fmtG(f.grams)}</span></div>
     <div class="art">${headArt(sp ? sp.color : "", f.status)}</div>
-    <div class="foot">${ringSvg(sp)}<div style="min-width:0"><div class="hn">${esc(h.label || "Kopf " + (f.head + 1))}${["ok", "unknown"].includes(f.status) ? "" : WARN}</div>
+    <div class="foot">${ringSvg(sp)}<div style="min-width:0"><div class="hn"><button class="hsel" data-f="${f.id}" title="Kopf wählen">${esc(h.label || "Kopf " + (f.head + 1))}<svg class="i" viewBox="0 0 24 24" style="width:14px"><path d="m6 9 6 6 6-6"/></svg></button>${["ok", "unknown"].includes(f.status) ? "" : WARN}</div>
       <div class="sub" title="${esc(sp ? sp.name : "")}">${sp ? esc(sp.name) : "keine Rolle"}</div></div></div>
     ${bar}${st}${sug}</div>`;
 }
@@ -260,8 +287,8 @@ async function doAssign(key, sid) {
 }
 function refresh() {
   busy(true);
-  if (bridge) { bridge.postMessage({action: "refresh"}); return; }
-  setTimeout(() => { busy(false); show(D); }, 200);    // Vorschau im Browser
+  if (bridge) { bridge.postMessage({action: "refresh", mapping: MAP}); return; }
+  setTimeout(() => { busy(false); D.job.filaments.forEach(f => { if (MAP[f.id] != null) f.head = MAP[f.id]; }); show(D); }, 200);    // Vorschau im Browser
 }
 $("refresh").onclick = refresh;
 $("auto").onclick = async () => {
@@ -272,10 +299,91 @@ $("auto").onclick = async () => {
   catch (e) { toast(e.message); }
   refresh();
 };
-function prefs() { return {leveling: $("o_level").checked, flow: $("o_flow").checked, timelapse: $("o_tl").checked}; }
+function prefs() { return PREFS || {}; }
+function usedHeads() { return D ? D.job.filaments.filter(f => f.used).map(f => f.head).sort() : []; }
+function drawOpts() {
+  const P = PREFS;
+  $("o_level").checked = !!P.leveling; $("o_flow").checked = !!P.flow; $("o_tl").checked = !!P.timelapse;
+  $("m_level").title = P.mesh === "full" ? "Ganzes Bett" : "Nur Modellbereich";
+  const ch = D && D.chamber;
+  $("v_ch").textContent = P.chamber === "printer" ? "U1-Voreinstellung ·" : (ch && ch.target ? `Automatik ${ch.target} °C ·` : "Automatik ·");
+}
+$("o_level").onchange = e => { PREFS.leveling = e.target.checked; };
+$("o_flow").onchange = e => { PREFS.flow = e.target.checked; };
+$("o_tl").onchange = e => { PREFS.timelapse = e.target.checked; };
+function dlg(title, sub, html, onopen) {
+  $("dlgt").textContent = title; $("dlgs").textContent = sub || ""; $("dlgb").innerHTML = html;
+  $("dlg").classList.add("on"); onopen && onopen($("dlgb"));
+}
+$("dlgclose").onclick = () => { $("dlg").classList.remove("on"); drawOpts(); };
+$("m_level").onclick = () => {
+  const m = D && D.job.mesh;
+  dlg("Bett-Leveling", "Welcher Bereich wird abgetastet?", `<div class="seg">
+     <button data-v="full"><svg class="i" viewBox="0 0 24 24" style="width:26px;height:26px"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>Ganzes Bett</button>
+     <button data-v="model"><svg class="i" viewBox="0 0 24 24" style="width:26px;height:26px"><rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 3"/><rect x="8" y="8" width="8" height="8" rx="1"/></svg>Nur Modellbereich${m ? `<small class="muted">${m.w} × ${m.h} mm</small>` : ""}</button></div>
+     ${m ? "" : '<div class="muted" style="font-size:12px;margin-top:10px">Im G-Code steht kein Modellbereich – der U1 tastet so ab, wie es der Startcode vorgibt.</div>'}
+     <div class="row" style="margin-top:8px"><div class="tx">Bett-Leveling vor dem Druck</div><input type="checkbox" id="d_lv" ${PREFS.leveling ? "checked" : ""}></div>`, b => {
+    const draw = () => b.querySelectorAll(".seg button").forEach(x => x.classList.toggle("on", x.dataset.v === PREFS.mesh));
+    b.querySelectorAll(".seg button").forEach(x => x.onclick = () => { PREFS.mesh = x.dataset.v; PREFS.leveling = true; $("d_lv").checked = true; draw(); });
+    $("d_lv").onchange = e => PREFS.leveling = e.target.checked; draw();
+  });
+};
+$("m_flow").onclick = () => {
+  const used = usedHeads(), heads = D ? D.heads : [];
+  dlg("Flow-Kalibrierung", "Welche Köpfe werden vor dem Druck kalibriert?",
+    `<div class="row"><div class="tx">Flow-Kalibrierung</div><input type="checkbox" id="d_fl" ${PREFS.flow ? "checked" : ""}></div>` +
+    heads.map(h => `<div class="row"><div class="c" style="width:22px;height:22px;border-radius:50%;background:${h.spool && h.spool.color || "#555"}"></div>
+      <div class="tx">${esc(h.label)}<small>${h.spool ? esc(h.spool.name) : "keine Rolle"}${used.includes(h.n) ? "" : " · wird nicht benutzt"}</small></div>
+      <input type="checkbox" data-h="${h.n}" ${(PREFS.flow_heads || []).includes(h.n) ? "checked" : ""} ${used.includes(h.n) ? "" : "disabled"}></div>`).join(""), b => {
+    $("d_fl").onchange = e => PREFS.flow = e.target.checked;
+    b.querySelectorAll("input[data-h]").forEach(x => x.onchange = () => {
+      PREFS.flow_heads = [...b.querySelectorAll("input[data-h]:checked")].map(y => +y.dataset.h); if (PREFS.flow_heads.length) { PREFS.flow = true; $("d_fl").checked = true; } });
+  });
+};
+$("m_ch").onclick = () => {
+  const ch = D && D.chamber || {};
+  dlg("Abluft", ch.material ? `Material: ${ch.material}` : "", `<div class="seg">
+     <button data-v="auto"><svg class="i" viewBox="0 0 24 24" style="width:26px;height:26px"><path d="M12 12c-3-5 1-9 4-7s-1 6-4 7zM12 12c5-3 9 1 7 4s-6-1-7-4zM12 12c3 5-1 9-4 7s1-6 4-7zM12 12c-5 3-9-1-7-4s6 1 7 4z"/></svg>PrintHub-Automatik${ch.target ? `<small class="muted">Ziel ${ch.target} °C im Bauraum</small>` : ""}</button>
+     <button data-v="printer"><svg class="i" viewBox="0 0 24 24" style="width:26px;height:26px"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 17h8"/></svg>Voreinstellung des U1<small class="muted">wie im Startcode</small></button></div>
+     <div class="muted" style="font-size:12px;margin-top:10px">${ch.auto === false ? "Die Abluft-Automatik ist in den Einstellungen aus – „Automatik“ schaltet sie nur für diesen Druck ein." : "Gilt nur für diesen Druck."}</div>`, b => {
+    const draw = () => b.querySelectorAll(".seg button").forEach(x => x.classList.toggle("on", x.dataset.v === PREFS.chamber));
+    b.querySelectorAll(".seg button").forEach(x => x.onclick = () => { PREFS.chamber = x.dataset.v; draw(); }); draw();
+  });
+};
+$("prefsbtn").onclick = () => {
+  const sel = (k, opts) => `<select data-k="${k}">${opts.map(([v, t]) => `<option value="${v}" ${PREFS[k] === v ? "selected" : ""}>${t}</option>`).join("")}</select>`;
+  const chk = k => `<input type="checkbox" data-k="${k}" ${PREFS[k] ? "checked" : ""}>`;
+  const S2 = [["low", "Niedrig"], ["high", "Hoch"]], S3 = [["low", "Niedrig"], ["medium", "Mittel"], ["high", "Hoch"]];
+  dlg("Druckeinstellungen", "Gelten für diesen und die folgenden Drucke", `
+    <div class="sec">DRUCKÜBERWACHUNG (KAMERA)</div>
+    <div class="row">${chk("noodle")}<div class="tx">Spaghetti-Erkennung<small>Pausiert, wenn der Druck misslingt</small></div>${sel("noodle_sen", S2)}</div>
+    <div class="row">${chk("clean_bed")}<div class="tx">Fremdkörper-Erkennung<small>Prüft die Platte vor dem Druck</small></div>${sel("clean_bed_sen", S2)}</div>
+    <div class="sec">FILAMENT</div>
+    <div class="row">${chk("entangle")}<div class="tx">Verheddert / Düse verstopft<small>Pausiert, wenn kein Filament mehr gefördert wird</small></div>${sel("entangle_sen", S3)}</div>
+    <div class="row">${chk("refill")}<div class="tx">Automatisch nachfüllen<small>Leere Rolle → weiter mit einem Kopf mit gleichem Filament</small></div></div>
+    <div class="row">${chk("refill_any_color")}<div class="tx">Auch andere Farbe erlaubt<small>Hersteller und Material müssen passen</small></div></div>
+    <div class="sec">LICHT</div>
+    <div class="row">${chk("light_off")}<div class="tx">Licht nach dem Druck aus</div></div>`, b => {
+    b.querySelectorAll("[data-k]").forEach(x => x.onchange = () => { PREFS[x.dataset.k] = x.type === "checkbox" ? x.checked : x.value; });
+  });
+};
+function openHead(fid) {
+  const f = D.job.filaments.find(x => x.id === fid);
+  dlg(`Filament ${fid + 1} (${f.type || "?"}) – Kopf wählen`, `${fmtG(f.grams)} benötigt`,
+    `<div class="list">` + D.heads.map(h => {
+      const other = D.job.filaments.find(x => x.used && x.id !== fid && x.head === h.n);
+      return `<div class="sp ${f.head === h.n ? "cur" : ""}" data-h="${h.n}"><div class="c" style="background:${h.spool && h.spool.color || "#555"}"></div>
+        <div class="t"><div>${esc(h.label)}</div><div class="muted" style="font-size:12px">${h.spool ? esc(h.spool.name) + " · " + fmtG(h.spool.remaining) : "keine Rolle"}${other ? ` · jetzt Filament ${other.id + 1}` : ""}</div></div></div>`;
+    }).join("") + `</div>`, b => b.querySelectorAll(".sp").forEach(x => x.onclick = () => {
+      const h = +x.dataset.h, old = f.head;
+      for (const k of Object.keys(MAP)) if (MAP[k] === h && +k !== fid) MAP[k] = old;     // tauschen
+      MAP[fid] = h; $("dlg").classList.remove("on"); refresh();
+    }));
+}
+$("automap").onclick = () => { MAP = Object.assign({}, MAP, D.auto_mapping || {}); refresh(); };
 $("send").onclick = () => {
   const warnings = D ? D.job.filaments.filter(f => f.used && !["ok", "unknown"].includes(f.status)).map(f => `Kopf ${f.head + 1}: ${problem(f)}`) : [];
-  if (bridge) { busy(true); bridge.postMessage({action: "send", prefs: prefs(), warnings, printer: D && D.printer.id}); }
+  if (bridge) { busy(true); bridge.postMessage({action: "send", prefs: prefs(), mapping: MAP, warnings, printer: D && D.printer.id}); }
   else toast("Vorschau – in Orca würde jetzt gesendet");
 };
 $("cancel").onclick = () => bridge ? bridge.postMessage({action: "cancel"}) : toast("Vorschau – Abbrechen");
