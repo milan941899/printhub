@@ -674,7 +674,15 @@ class MoonrakerPrinter(BasePrinter):
             return
         for n, cmds in list(pend.items()):
             try:
+                try:
+                    chip = next((x.get("rfid") for x in self.slots() if x["key"] == f"T{n}"), False)
+                except Exception:
+                    chip = False
                 for c in (cmds if isinstance(cmds, list) else [cmds]):
+                    if chip and c.startswith("SET_PRINT_FILAMENT_CONFIG"):
+                        # inzwischen steckt eine Rolle mit Chip im Kopf → deren Werte gelten, nichts überschreiben
+                        log.info("[%s] Kopf T%s: Chip-Rolle erkannt – vorgemerkte Material/Farbe verworfen", self.id, n)
+                        continue
                     self._script(c)
                 pend.pop(n, None)
                 log.info("[%s] Kopf T%s nachgeholt: %s", self.id, n, " / ".join(cmds if isinstance(cmds, list) else [cmds]))
