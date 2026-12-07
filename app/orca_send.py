@@ -147,21 +147,26 @@ class OrcaSend:
         self._jobs = {}                    # Kennung → ausgewerteter G-Code (für schnelles Neuladen ohne neue Daten)
         self._dev = {}                     # Drucker → (Zeit, Einstellungen am U1)
         self._lock = threading.Lock()
-        self._page = None                  # (Kennung, HTML)
+        self._page = {}                    # Datei → (Stand, HTML, Kennung)
+        self.estimate = None               # aus main: Kosten vorab
+        self.dry_info = None               # aus main: Rolle zu lange offen?
+        self.last_photo = None             # aus main: Zeit des letzten Endfotos
 
     # ---------- Seite ----------
-    def page(self):
-        """Seite + Kennung (ETag) – das Plugin hält sie zwischen, solange sie sich nicht ändert."""
-        src = os.path.join(self.static, "orca-send.html")
+    def page(self, kind="page"):
+        """Seite (Sendefenster oder Seitenleiste) + Kennung (ETag) – das Plugin hält sie zwischen."""
+        name = "orca-dock.html" if kind == "dock" else "orca-send.html"
+        src = os.path.join(self.static, name)
         stamp = os.path.getmtime(src)
-        if self._page and self._page[0] == stamp:
-            return self._page[1], self._page[2]
-        html, etag = self._build_page()
-        self._page = (stamp, html, etag)
+        c = (self._page or {}).get(name)
+        if c and c[0] == stamp:
+            return c[1], c[2]
+        html, etag = self._build_page(name)
+        self._page = dict(self._page or {}, **{name: (stamp, html, etag)})
         return html, etag
 
-    def _build_page(self):
-        with open(os.path.join(self.static, "orca-send.html"), encoding="utf-8") as f:
+    def _build_page(self, name="orca-send.html"):
+        with open(os.path.join(self.static, name), encoding="utf-8") as f:
             html = f.read()
         img = ""
         # Kopf-Bild: eigenes im Datenordner hat Vorrang, sonst das mitgelieferte Foto
@@ -222,8 +227,16 @@ class OrcaSend:
         heads = []
         for i, sl in enumerate(p.slots()):
             sid = self.store.get_slot(p.id, sl["key"])
+            raw = by_id.get(sid) if sid else None
+            dry = None
+            if raw and self.dry_info:
+                try:
+                    dry = self.dry_info(raw, raw.get("material"))
+                except Exception:
+                    dry = None
             heads.append({"n": i, "key": sl["key"], "label": f"Kopf {i + 1}",
-                          "spool": self._spool_out(by_id.get(sid)) if sid else None,
+                          "spool": self._spool_out(raw) if raw else None,
+                          "dry": dry if dry and dry.get("due") else None,
                           "printer_material": sl.get("material") or "", "printer_color": sl.get("color") or ""})
         stock = [self._spool_out(s) for s in spools if (s.get("remaining") is None or s["remaining"] > 0)]
         used = [f for f in job["filaments"] if f["used"]]
@@ -239,7 +252,20 @@ class OrcaSend:
                              "pausiert" if st.get("paused") else "Bereit"),
                    "printing": bool(st.get("printing")), "job": st.get("job") or ""}
         log.debug("[%s] Orca-Prüfung in %.0f ms", p.id, (time.time() - t0) * 1000)
-        return {"token": token, "printer": printer, "heads": heads, "job": job, "spools": stock,
+        est = None
+        if self.estimate:
+            try:
+                gb = [((heads[f["head"]]["spool"] or {}).get("id") if f["head"] < len(heads) else None, f["grams"])
+                      for f in job["filaments"] if f["used"]]
+                est = self.estimate(p, job.get("seconds"), gb)
+            except Exception as e:
+                log.debug("Kostenschätzung: %s", e)
+        try:
+            printer["end_photo"] = self.last_photo(p) if self.last_photo else None
+        except Exception:
+            printer["end_photo"] = None
+        printer["camera"] = bool(getattr(p, "camera", None))
+        return {"token": token, "printer": printer, "heads": heads, "job": job, "spools": stock, "estimate": est,
                 "mapping": {str(k): v for k, v in mapping.items()},
                 "auto_mapping": {str(k): v for k, v in auto.items()},
                 "prefs": self.prefs_for(p, body.get("prefs")),

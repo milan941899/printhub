@@ -109,6 +109,22 @@ class History:
                     ids[u["print_id"]]["usage"].append(dict(u))
         return prints
 
+    def energy_samples(self, printer_names, n=30):
+        """(Stunden, kWh) der letzten gemessenen Drucke – für die Stromschätzung vorab."""
+        q = ",".join("?" * len(printer_names)) or "''"
+        with self._db() as db:
+            rows = db.execute(f"SELECT duration, kwh FROM prints WHERE printer IN ({q}) AND kwh > 0 AND duration >= 600"
+                              f" ORDER BY time DESC LIMIT ?", list(printer_names) + [int(n)]).fetchall()
+        return [(r["duration"] / 3600.0, float(r["kwh"])) for r in rows]
+
+    def last_photo(self, printer_names):
+        """(Dateiname, Zeit) des letzten Endfotos eines Druckers."""
+        q = ",".join("?" * len(printer_names)) or "''"
+        with self._db() as db:
+            r = db.execute(f"SELECT photo, time FROM prints WHERE printer IN ({q}) AND photo IS NOT NULL AND photo != ''"
+                           f" ORDER BY time DESC LIMIT 1", list(printer_names)).fetchone()
+        return (r["photo"], r["time"]) if r else (None, None)
+
     def set_photo(self, pid, name):
         with self.lock, self._db() as db:
             db.execute("UPDATE prints SET photo=? WHERE id=?", (name, pid))

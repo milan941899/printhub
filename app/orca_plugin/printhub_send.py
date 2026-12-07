@@ -28,6 +28,7 @@ import urllib.request
 import orca
 
 PRINTHUB = "__PRINTHUB_URL__"          # beim Herunterladen aus PrintHub eingesetzt
+PRINTHUB_KEY = "__PRINTHUB_KEY__"      # API-Schlüssel für PrintHub (für unterwegs; im Heimnetz nicht nötig)
 HEAD_BYTES = 600_000                   # Anfang (Vorschaubilder) und Ende (Filament-Zusammenfassung) des G-Codes
 TAIL_BYTES = 600_000
 WAIT_MAX = 45 * 60                     # Fenster bleibt höchstens 45 Minuten offen
@@ -43,23 +44,24 @@ def _opener():
 
 
 class PrintHub:
-    def __init__(self, key):
-        self.key = key or ""
+    def __init__(self, key=""):
+        self.key = key or PRINTHUB_KEY or ""
 
-    def page(self):
-        """Fenster-Seite von PrintHub – zwischengespeichert, neu geladen nur wenn sie sich geändert hat (ETag)."""
-        req = urllib.request.Request(PRINTHUB + "/api/orca/page", headers={"X-Api-Key": self.key,
-                                     **({"If-None-Match": _PAGE["etag"]} if _PAGE.get("etag") else {})})
+    def page(self, kind="page"):
+        """Seite von PrintHub – zwischengespeichert, neu geladen nur wenn sie sich geändert hat (ETag)."""
+        c = _PAGE.setdefault(kind, {})
+        req = urllib.request.Request(PRINTHUB + "/api/orca/" + kind, headers={"X-Api-Key": self.key,
+                                     **({"If-None-Match": c["etag"]} if c.get("etag") else {})})
         try:
             with _opener().open(req, timeout=10) as r:
-                _PAGE["html"], _PAGE["etag"] = r.read().decode("utf-8"), r.headers.get("ETag") or ""
+                c["html"], c["etag"] = r.read().decode("utf-8"), r.headers.get("ETag") or ""
         except urllib.error.HTTPError as e:
-            if e.code != 304 or not _PAGE.get("html"):
+            if e.code != 304 or not c.get("html"):
                 raise RuntimeError(f"PrintHub antwortet mit {e.code}")
         except Exception as e:
-            if not _PAGE.get("html"):
+            if not c.get("html"):
                 raise RuntimeError(f"PrintHub nicht erreichbar ({e})")
-        return _PAGE["html"]
+        return c["html"]
 
     def call(self, path, body=None, timeout=20):
         data = None if body is None else json.dumps(body).encode()
@@ -76,7 +78,7 @@ class PrintHub:
             raise RuntimeError(msg or f"PrintHub antwortet mit {e.code}")
         except Exception as e:
             raise RuntimeError(f"PrintHub nicht erreichbar ({e})")
-        return raw.decode("utf-8") if path == "page" else json.loads(raw.decode("utf-8"))
+        return json.loads(raw.decode("utf-8"))
 
 
 _PAGE = {}
@@ -187,7 +189,7 @@ class SendWindow:
         try:
             if act == "api":
                 path = str(m.get("path") or "")
-                if path not in ("assign", "check", "job", "plan"):
+                if path not in ("assign", "check", "job", "plan", "photo"):
                     raise RuntimeError("unbekannte Aktion")
                 self.post({"kind": "api", "id": m.get("id"), "ok": True, "data": self.hub.call(path, m.get("body") or {})})
             elif act == "refresh":
@@ -214,6 +216,97 @@ class SendWindow:
                 self.window.close()
         except Exception:
             pass
+
+
+class Dock:
+    """Seitenleiste „PrintHub“ in Orca: Live-Stand der Drucker, Warteschlange, Pause/Abbrechen."""
+    panel = None
+    hub = None
+    FLAG = os.path.join(tempfile.gettempdir(), "printhub_orca_dock.on")
+
+    @classmethod
+    def is_open(cls):
+        try:
+            return cls.panel is not None and cls.panel.is_open()
+        except Exception:
+            return False
+
+    @classmethod
+    def open(cls):
+        cls.hub = cls.hub or PrintHub()
+        html = cls.hub.page("dock")
+        cls.panel = orca.host.ui.create_dock_panel(html=html, title="PrintHub", width=340, height=720,
+                                                   on_message=cls.on_message, on_close=cls.on_close, dock="right")
+        try:
+            open(cls.FLAG, "w").close()       # beim nächsten Start von Orca wieder öffnen
+        except OSError:
+            pass
+
+    @classmethod
+    def close(cls):
+        try:
+            os.remove(cls.FLAG)
+        except OSError:
+            pass
+        try:
+            if cls.panel is not None:
+                cls.panel.close()
+        except Exception:
+            pass
+        cls.panel = None
+
+    @classmethod
+    def on_close(cls):
+        cls.panel = None
+
+    @classmethod
+    def on_message(cls, m):
+        if isinstance(m, dict) and m.get("action") == "api":
+            threading.Thread(target=cls._api, args=(m,), daemon=True).start()
+
+    @classmethod
+    def _api(cls, m):
+        path = str(m.get("path") or "")
+        try:
+            if path not in ("status", "control", "queue", "photo", "askphoto"):
+                raise RuntimeError("unbekannte Aktion")
+            data = cls.hub.call(path, m.get("body") or {}, timeout=15)
+            msg = {"kind": "api", "id": m.get("id"), "ok": True, "data": data}
+        except Exception as e:
+            msg = {"kind": "api", "id": m.get("id"), "ok": False, "error": str(e)}
+        try:
+            if cls.panel is not None:
+                cls.panel.post(msg)
+        except Exception:
+            pass
+
+
+class PrintHubDockScript(orca.script.ScriptPluginCapabilityBase):
+    """Menüpunkt „PrintHub-Seitenleiste“: öffnet bzw. schließt die Seitenleiste."""
+
+    def get_name(self):
+        return "PrintHub-Seitenleiste"
+
+    def on_load(self):
+        if os.path.exists(Dock.FLAG):          # war beim Beenden offen → wieder öffnen
+            def later():
+                time.sleep(6)
+                try:
+                    if not Dock.is_open():
+                        Dock.open()
+                except Exception:
+                    pass
+            threading.Thread(target=later, daemon=True).start()
+
+    def execute(self):
+        if Dock.is_open():
+            Dock.close()
+            return orca.ExecutionResult.success("PrintHub-Seitenleiste geschlossen")
+        try:
+            Dock.open()
+        except Exception as e:
+            return _cancelled(f"Seitenleiste nicht möglich: {e}")
+        return orca.ExecutionResult.success("PrintHub-Seitenleiste geöffnet")
 
 
 def _cancelled(msg):
@@ -280,3 +373,4 @@ class PrintHubSendPlugin(orca.base):
         tmp = os.path.join(tempfile.gettempdir(), "*")
         orca.request_permissions(threading=True, network=[PRINTHUB], fs_read=[tmp], fs_readwrite=[tmp])
         orca.register_capability(PrintHubSendStep)
+        orca.register_capability(PrintHubDockScript)

@@ -99,6 +99,8 @@ select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid 
 #big{max-width:100%;max-height:70vh;display:block;margin:auto;border-radius:12px;background:var(--panel2)}
 #toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);max-width:80%;text-align:center;background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:8px 14px;display:none;z-index:9}
 #refresh.spin svg{animation:sp 1s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}
+.lnk{background:none!important;border:0!important;padding:0!important;color:var(--green)!important;cursor:pointer;font-size:12px;text-decoration:underline}
+.dry{margin-top:6px;font-size:12px;color:var(--warn)}
 .skel{height:300px;border-radius:16px;background:linear-gradient(90deg,var(--panel) 0%,var(--panel2) 50%,var(--panel) 100%);background-size:200% 100%;animation:sk 1.2s ease-in-out infinite}
 @keyframes sk{to{background-position:-200% 0}}
 #busy{position:fixed;inset:0;background:rgba(0,0,0,.25);display:none;z-index:8}
@@ -113,8 +115,10 @@ select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid 
     <div id="file">…</div>
     <div id="meta1" class="muted"></div>
     <div id="meta2" class="muted"></div>
+    <div id="cost" class="muted" style="font-size:12.5px;margin-top:3px"></div>
   </div>
-  <div id="pr"><div id="prname">…</div><div id="prstate" class="muted"></div></div>
+  <div id="pr"><div id="prname">…</div><div id="prstate" class="muted"></div>
+    <div id="plate" style="font-size:12px;margin-top:6px"></div></div>
 </header>
 <h2>FILAMENT-ZUORDNUNG</h2>
 <div id="cards"></div>
@@ -269,6 +273,23 @@ function show(d) {
   if (j.thumbnail) { th.style.backgroundImage = `url("${j.thumbnail}")`; th.classList.add("has"); }
   setTimeout(drawThumb, 0);
   $("prname").textContent = p.name || "Drucker";
+  const eu = v => v == null ? "?" : v.toFixed(2).replace(".", ",") + " €";
+  const e = d.estimate;
+  if (e && (e.total != null || e.energy_kwh != null)) {
+    const parts = [];
+    if (e.filament_cost != null) parts.push("Filament " + eu(e.filament_cost));
+    if (e.energy_cost != null) parts.push(`Strom ${eu(e.energy_cost)} (${String(e.energy_kwh).replace(".", ",")} kWh)`);
+    else if (e.energy_kwh != null) parts.push(`Strom ${String(e.energy_kwh).replace(".", ",")} kWh`);
+    if (e.wear_cost) parts.push("Verschleiß " + eu(e.wear_cost));
+    $("cost").innerHTML = (e.total != null ? `<b style="color:var(--text);font-weight:600">≈ ${eu(e.total)}</b> · ` : "") + parts.join(" · ")
+      + (e.samples ? "" : ' · <span title="Erst nach 3 gemessenen Drucken">Strom: noch zu wenig Messwerte</span>');
+    $("cost").title = e.samples ? `Strom geschätzt aus ${e.samples} gemessenen Drucken` : "";
+  } else $("cost").textContent = "";
+  const ep = p.end_photo ? new Date(p.end_photo * 1000) : null;
+  $("plate").innerHTML = (ep ? `Platte: <button class="lnk" id="pl_end">Endfoto ${ep.toLocaleDateString("de-DE", {day: "2-digit", month: "2-digit"})} ${ep.toLocaleTimeString("de-DE", {hour: "2-digit", minute: "2-digit"})}</button>` : "")
+    + (p.camera && p.online ? ` <button class="lnk" id="pl_live">📷 Live-Bild</button>` : "");
+  $("pl_end") && ($("pl_end").onclick = () => photo("end"));
+  $("pl_live") && ($("pl_live").onclick = () => photo("live"));
   let col = "#22b99b", txt = "Bereit";
   if (!p.online) { col = "#f0c674"; txt = "aus – PrintHub schaltet ihn ein"; }
   else if (p.printing) { col = "#378ADD"; txt = `druckt gerade${p.progress != null ? " · " + p.progress + " %" : ""}${p.remaining_min ? " · noch " + fmtT(p.remaining_min * 60).replace(/ \d+ s$/, "") : ""}`; }
@@ -324,7 +345,7 @@ function card(f) {
     <div class="art">${headArt(sp ? sp.color : "", f.status)}</div>
     <div class="foot">${ringSvg(sp)}<div style="min-width:0"><div class="hn"><button class="hsel" data-f="${f.id}" title="Kopf wählen">${esc(h.label || "Kopf " + (f.head + 1))}<svg class="i" viewBox="0 0 24 24" style="width:14px"><path d="m6 9 6 6 6-6"/></svg></button>${["ok", "unknown"].includes(f.status) ? "" : WARN}</div>
       <div class="sub" title="${esc(sp ? sp.name : "")}">${sp ? esc(sp.name) : "keine Rolle"}</div></div></div>
-    ${bar}${st}${sug}</div>`;
+    ${bar}${st}${h.dry ? `<div class="dry">🔥 Rolle seit ${Math.round(h.dry.days)} Tagen offen – trocknen? (Grenze ${Math.round(h.dry.limit)} Tage)</div>` : ""}${sug}</div>`;
 }
 
 let pickF = null;
@@ -350,6 +371,16 @@ $("thumb").onclick = () => { if (!D || !D.job.thumbnail) return; $("big").src = 
     return `<span style="display:inline-flex;gap:5px;align-items:center;margin:0 8px"><i style="width:11px;height:11px;border-radius:50%;background:${f.color}"></i>[${f.id + 1}] → ${esc(h.label || "")}<i style="width:11px;height:11px;border-radius:50%;background:${sp && sp.color || "#555"}"></i></span>`; }).join(""); $("prevn").textContent = D.name || ""; $("prev").classList.add("on"); };
 $("prevclose").onclick = () => $("prev").classList.remove("on");
 
+async function photo(kind) {
+  busy(true);
+  try {
+    const r = await api("photo", {printer: D.printer.id, kind});
+    $("big").src = r.data; $("bigleg").textContent = "";
+    $("prevn").textContent = kind === "end" ? "Endfoto des letzten Drucks" : "Live-Bild";
+    $("prev").classList.add("on");
+  } catch (e) { toast(e.message); }
+  busy(false);
+}
 async function doAssign(key, sid) {
   busy(true);
   try {

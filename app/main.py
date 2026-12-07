@@ -2890,6 +2890,153 @@ def _orca_queue_planned(p, fn):
 
 
 orca_send.plan_preview = _orca_plan_preview
+_EMODEL = {}
+
+
+def _energy_model(p):
+    """Strom pro Druckstunde + fester Anteil (Aufheizen) aus den gemessenen Drucken: kWh ≈ a + b·h.
+    Ergebnis (a, b, Anzahl) – oder None bei weniger als 3 Messungen. 10 min zwischengespeichert."""
+    c = _EMODEL.get(p.id)
+    if c and time.time() - c[0] < 600:
+        return c[1]
+    pts = history.energy_samples([p.name, p.id])
+    res = None
+    if len(pts) >= 3:
+        n = len(pts)
+        mx, my = sum(h for h, _ in pts) / n, sum(k for _, k in pts) / n
+        sxx = sum((h - mx) ** 2 for h, _ in pts)
+        b = sum((h - mx) * (k - my) for h, k in pts) / sxx if sxx > 1e-6 else 0
+        a = my - b * mx
+        if b <= 0 or a < 0:                   # unplausibel → nur Mittelwert pro Stunde
+            a, b = 0.0, sum(k for _, k in pts) / max(sum(h for h, _ in pts), 1e-6)
+        res = (round(a, 4), round(b, 4), n)
+    _EMODEL[p.id] = (time.time(), res)
+    return res
+
+
+def _orca_estimate(p, seconds, grams_by_spool):
+    """Kosten vorab: Strom (Modell) + Filament (Grammpreis der Rollen) + Verschleiß."""
+    out = {"energy_kwh": None, "energy_cost": None, "filament_cost": None, "wear_cost": None, "samples": 0, "price_kwh": p.price_kwh}
+    h = (seconds or 0) / 3600
+    m = _energy_model(p)
+    if m and h:
+        a, b, n = m
+        out.update(energy_kwh=round(a + b * h, 3), samples=n)
+        if p.price_kwh:
+            out["energy_cost"] = round((a + b * h) * p.price_kwh, 2)
+    fc, known = 0.0, True
+    for sid, g in grams_by_spool:
+        cpg = p.spool_cost_per_g(sid) if sid else None
+        if cpg is None:
+            fb = float(settings.get("fallback_price_kg") or 0)
+            cpg = fb / 1000 if fb > 0 else None
+        if cpg is None:
+            known = False
+            continue
+        fc += cpg * g
+    if grams_by_spool and known:
+        out["filament_cost"] = round(fc, 2)
+    if p.wear_per_h and h:
+        out["wear_cost"] = round(p.wear_per_h * h, 2)
+    parts = [out[k] for k in ("filament_cost", "energy_cost", "wear_cost") if out[k] is not None]
+    out["total"] = round(sum(parts), 2) if parts else None
+    return out
+
+
+def _orca_photo(body):
+    """Bild für das Orca-Fenster: letztes Endfoto oder Live-Bild als data-URL."""
+    import base64
+    p = printers.get(body.get("printer") or "")
+    if not p:
+        raise ValueError("Drucker unbekannt")
+    if body.get("kind") == "end":
+        name, t = history.last_photo([p.name, p.id])
+        path = os.path.join(MEDIA_DIR, name) if name else ""
+        if not name or not os.path.isfile(path):
+            raise ValueError("Noch kein Endfoto")
+        with open(path, "rb") as f:
+            jpg = f.read()
+        return {"data": "data:image/jpeg;base64," + base64.b64encode(jpg).decode(), "time": t}
+    if not p.camera:
+        raise ValueError("Keine Kamera")
+    jpg = p.camera.snapshot()
+    return {"data": "data:image/jpeg;base64," + base64.b64encode(jpg).decode(), "time": int(time.time())}
+
+
+def _orca_status(body=None):
+    """Kurzstand aller Drucker + Warteschlange für die Seitenleiste in Orca."""
+    out = []
+    for p in printers.values():
+        try:
+            st = p.status() if p.online else {}
+        except Exception:
+            st = {}
+        heads = []
+        try:
+            for sl in p.slots():
+                sid = store.get_slot(p.id, sl["key"])
+                heads.append({"label": sl.get("label") or sl["key"], "color": sl.get("color") or "",
+                              "material": sl.get("material") or "", "spool": sid})
+        except Exception:
+            pass
+        temps = [{"name": t.get("label") or t.get("name") or "", "actual": t.get("actual"), "target": t.get("target")}
+                 for t in (st.get("temps") or [])][:4]
+        name, t = history.last_photo([p.name, p.id])
+        out.append({"id": p.id, "name": p.name, "type": p.type, "online": bool(p.online),
+                    "printing": bool(st.get("printing")), "paused": bool(st.get("paused")) or "pause" in str(st.get("state", "")).lower(),
+                    "state": st.get("state") or ("aus" if not p.online else ""), "job": st.get("job") or "",
+                    "progress": st.get("progress"), "remaining_min": st.get("remaining_min"),
+                    "layer": st.get("layer"), "total_layers": st.get("total_layers"), "temps": temps, "heads": heads,
+                    "camera": bool(p.camera), "end_photo": t,
+                    "stage": ((st.get("stage") or {}).get("icon", "") + " " + (st.get("stage") or {}).get("short", "")).strip()
+                    if st.get("stage") else ""})
+    q = []
+    try:
+        items = orca.items() + (kguard.items() if _klipper_queue_on() else [])
+        try:
+            items += _queue_checked() if bambuddy.enabled else []
+        except Exception:
+            pass
+        pl = _plans()
+        for it in items[:8]:
+            qid = str(it.get("id"))
+            q.append({"id": qid, "name": it.get("name") or it.get("filename") or "", "printer": it.get("printer") or "",
+                      "status": it.get("status") or "", "waiting": it.get("waiting") or "", "asking": it.get("asking") or "",
+                      "ask_photo": bool(it.get("ask_photo")), "plan": (pl.get(qid) or {}).get("when") or ""})
+    except Exception as e:
+        log.debug("Orca-Seitenleiste Warteschlange: %s", e)
+    return {"printers": out, "queue": q, "time": int(time.time())}
+
+
+def _orca_control(body):
+    p = printers.get(body.get("printer") or "")
+    act = body.get("action")
+    if not p or act not in ("pause", "resume", "stop"):
+        raise ValueError("Unbekannte Aktion")
+    p.control(act)
+    log.info("[%s] %s aus der Orca-Seitenleiste", p.id, act)
+    return {"ok": True}
+
+
+def _orca_queue(body):
+    return {"ok": True, "message": _queue_action(str(body.get("id") or ""), str(body.get("action") or ""), by="Orca")}
+
+
+def _orca_askphoto(body):
+    import base64
+    qid = str(body.get("id") or "")
+    if ":" not in qid:
+        raise ValueError("kein Foto")
+    pid, jid = qid.split(":", 1)
+    jpg = kguard.ask_photo(pid, jid)
+    if not jpg:
+        raise ValueError("kein Foto")
+    return {"data": "data:image/jpeg;base64," + base64.b64encode(jpg).decode()}
+
+
+orca_send.estimate = _orca_estimate
+orca_send.dry_info = lambda sp, mat: _dry_info(sp, mat)
+orca_send.last_photo = lambda p: history.last_photo([p.name, p.id])[1]
 orca_send.rest_limit = lambda: float((settings.get("rest_tip_max") or 0) if settings.get("rest_tip") else 0)
 orca_send.reserve = lambda: float(settings.get("short_reserve_g") or 10)
 orca.deliver_at = _orca_deliver_at
@@ -2907,7 +3054,7 @@ def _orca_start_now(fn):
 
 
 orca.on_start_now = _orca_start_now
-ORCA_PLUGIN_VERSION = "1.3.1"
+ORCA_PLUGIN_VERSION = "1.4.0"
 
 
 async def api_orca(request):
@@ -2917,8 +3064,8 @@ async def api_orca(request):
             p = orca_send.printer(request.query_params.get("printer"))
             return JSONResponse({"printhub": True, "plugin_version": ORCA_PLUGIN_VERSION,
                                  "printer": p.id if p else None})
-        if act == "page":
-            html, etag = await run_in_threadpool(orca_send.page)
+        if act in ("page", "dock"):
+            html, etag = await run_in_threadpool(orca_send.page, act)
             if request.headers.get("if-none-match") == etag:
                 return Response(status_code=304, headers={"ETag": etag})
             return HTMLResponse(html, headers={"ETag": etag})
@@ -2926,7 +3073,8 @@ async def api_orca(request):
             return await api_orca_plugin(request)
         body = await request.json() if request.method == "POST" else {}
         fn = {"check": orca_send.check, "assign": orca_send.do_assign, "job": orca_send.remember_job,
-              "plan": orca_send.plan_preview}.get(act)
+              "plan": orca_send.plan_preview, "photo": _orca_photo, "status": _orca_status,
+              "control": _orca_control, "queue": _orca_queue, "askphoto": _orca_askphoto}.get(act)
         if not fn:
             return JSONResponse({"error": "unbekannt"}, status_code=404)
         return JSONResponse(await run_in_threadpool(fn, body))
@@ -2946,7 +3094,8 @@ async def api_orca_plugin(request):
         return JSONResponse({"error": "Adresse ungültig"}, status_code=400)
     with open(os.path.join(os.path.dirname(__file__), "orca_plugin", "printhub_send.py"), encoding="utf-8") as f:
         src = f.read()
-    src = src.replace("__PRINTHUB_URL__", base).replace("__PLUGIN_VERSION__", ORCA_PLUGIN_VERSION)
+    src = src.replace("__PRINTHUB_URL__", base).replace("__PLUGIN_VERSION__", ORCA_PLUGIN_VERSION) \
+        .replace("__PRINTHUB_KEY__", store.data.get("orca_key") or "")
     return Response(src, media_type="text/x-python",
                     headers={"Content-Disposition": 'attachment; filename="printhub_send.py"'})
 
