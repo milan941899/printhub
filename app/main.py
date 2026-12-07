@@ -2988,6 +2988,8 @@ def _orca_status(body=None):
                     "progress": st.get("progress"), "remaining_min": st.get("remaining_min"),
                     "layer": st.get("layer"), "total_layers": st.get("total_layers"), "temps": temps, "heads": heads,
                     "camera": bool(p.camera), "end_photo": t,
+                    "power": power.available(p), "plug_on": power.plug_on(p) if power.available(p) else None,
+                    "light": st.get("light") if p.online else None, "has_light": hasattr(p, "set_light"),
                     "stage": ((st.get("stage") or {}).get("icon", "") + " " + (st.get("stage") or {}).get("short", "")).strip()
                     if st.get("stage") else ""})
     q = []
@@ -3011,7 +3013,21 @@ def _orca_status(body=None):
 def _orca_control(body):
     p = printers.get(body.get("printer") or "")
     act = body.get("action")
-    if not p or act not in ("pause", "resume", "stop"):
+    if not p:
+        raise ValueError("Drucker unbekannt")
+    if act in ("power_on", "power_off"):
+        try:
+            power.switch(p, act == "power_on", "von Hand (Orca-Seitenleiste)", bool(body.get("force")))
+        except ValueError as e:
+            return {"ok": False, "blocked": True, "message": str(e)}
+        log.info("[%s] Strom %s aus der Orca-Seitenleiste", p.id, "an" if act == "power_on" else "aus")
+        return {"ok": True}
+    if act in ("light_on", "light_off"):
+        if not hasattr(p, "set_light"):
+            raise ValueError("Licht wird nicht unterstützt")
+        p.set_light(act == "light_on")
+        return {"ok": True}
+    if act not in ("pause", "resume", "stop"):
         raise ValueError("Unbekannte Aktion")
     p.control(act)
     log.info("[%s] %s aus der Orca-Seitenleiste", p.id, act)

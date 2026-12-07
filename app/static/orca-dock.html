@@ -84,8 +84,11 @@ function draw() {
         ${p.printing && !p.paused ? `<button data-a="pause" data-p="${p.id}">❚❚ Pause</button>` : ""}
         ${p.paused ? `<button data-a="resume" data-p="${p.id}">▶ Weiter</button>` : ""}
         ${p.printing || p.paused ? `<button class="red" data-a="stop" data-p="${p.id}">■ Abbrechen</button>` : ""}
+        ${p.has_light && p.online && p.light != null ? `<button data-a="${p.light ? "light_off" : "light_on"}" data-p="${p.id}" title="Licht ${p.light ? "aus" : "an"}">💡 ${p.light ? "Licht aus" : "Licht an"}</button>` : ""}
         ${p.camera && p.online ? `<button data-cam="${p.id}">📷 Bild</button>` : ""}
         ${p.end_photo ? `<button data-end="${p.id}">Endfoto</button>` : ""}
+        ${p.power ? (p.plug_on === false || !p.online ? `<button data-a="power_on" data-p="${p.id}" style="margin-left:auto">⏻ Einschalten</button>`
+                                                     : `<button class="red" data-a="power_off" data-p="${p.id}" style="margin-left:auto">⏻ Ausschalten</button>`) : ""}
       </div></div>`;
   }).join("");
   const q = S.queue || [];
@@ -104,10 +107,20 @@ function draw() {
 let armed = null;
 function bind() {
   document.querySelectorAll("[data-a]").forEach(b => b.onclick = async () => {
-    const a = b.dataset.a, pid = b.dataset.p;
-    if (a === "stop" && armed !== pid) { armed = pid; b.textContent = "■ Wirklich abbrechen?"; setTimeout(() => { if (armed === pid) { armed = null; draw(); } }, 4000); return; }
+    const a = b.dataset.a, pid = b.dataset.p, key = a + pid;
+    const ask = {stop: "■ Wirklich abbrechen?", power_on: "⏻ Wirklich einschalten?", power_off: "⏻ Wirklich ausschalten?"}[a];
+    if (ask && armed !== key) { armed = key; b.textContent = ask; b.classList.add("red"); setTimeout(() => { if (armed === key) { armed = null; draw(); } }, 5000); return; }
     armed = null;
-    try { await api("control", {printer: pid, action: a}); toast(a === "stop" ? "Druck wird abgebrochen" : a === "pause" ? "Pausiert" : "Geht weiter"); poll(); } catch (e) { toast(e.message); }
+    try {
+      const r = await api("control", {printer: pid, action: a, force: b.dataset.force === "1"});
+      if (r && r.blocked) {                     // Ausschalten gesperrt (druckt / Düse heiß) → nochmal fragen
+        b.textContent = "⏻ Trotzdem aus?"; b.dataset.force = "1"; armed = key; toast(r.message);
+        setTimeout(() => { if (armed === key) { armed = null; draw(); } }, 8000); return;
+      }
+      toast({stop: "Druck wird abgebrochen", pause: "Pausiert", resume: "Geht weiter", power_on: "Wird eingeschaltet …",
+             power_off: "Wird ausgeschaltet …", light_on: "Licht an", light_off: "Licht aus"}[a] || "OK");
+      setTimeout(poll, 800);
+    } catch (e) { toast(e.message); }
   });
   document.querySelectorAll("[data-q]").forEach(b => b.onclick = async () => {
     try { const r = await api("queue", {id: b.dataset.q, action: b.dataset.qa}); toast(r.message || "OK"); poll(); } catch (e) { toast(e.message); }
@@ -122,10 +135,10 @@ $("big").onclick = () => $("big").style.display = "none";
 let camTick = 0;
 async function poll() {
   if (document.hidden) return;
-  try { S = await api("status"); draw(); } catch (e) { $("upd").textContent = e.message; return; }
+  try { S = await api("status"); if (!armed) draw(); } catch (e) { $("upd").textContent = e.message; return; }
   if (camTick++ % 2 === 0)          // Kamerabild des druckenden Druckers alle ~10 s
     for (const p of S.printers.filter(p => p.camera && (p.printing || p.paused)))
-      api("photo", {printer: p.id, kind: "live"}).then(r => { CAM[p.id] = r.data; draw(); }).catch(() => {});
+      api("photo", {printer: p.id, kind: "live"}).then(r => { CAM[p.id] = r.data; if (!armed) draw(); }).catch(() => {});
 }
 if (bridge) bridge.postMessage({action: "ready"});
 poll(); setInterval(poll, 5000);
