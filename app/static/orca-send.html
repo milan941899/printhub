@@ -106,7 +106,9 @@ select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid 
 </head>
 <body>
 <header>
-  <div id="thumb" title="Vorschau vergrößern"></div>
+  <div style="flex:none;text-align:center"><div id="thumb" title="Vorschau vergrößern"></div>
+    <label id="rcl" style="display:none;font-size:11.5px;color:var(--muted);gap:4px;align-items:center;justify-content:center;margin-top:4px;cursor:pointer">
+      <input type="checkbox" id="rc" checked style="accent-color:var(--green)"> Rollenfarben</label></div>
   <div style="min-width:0">
     <div id="file">…</div>
     <div id="meta1" class="muted"></div>
@@ -131,7 +133,7 @@ select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid 
 </div>
 <div id="warnbox"></div>
 <div class="plan"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg> Start
-  <select id="p_mode"><option value="now">sofort</option><option value="at">um …</option><option value="end">fertig bis …</option><option value="window">im nächsten Druckfenster</option></select>
+  <select id="p_mode"><option value="now">sofort</option><option value="at">um …</option><option value="end">fertig bis …</option><option value="window">im nächsten Druckfenster</option><option value="after" id="p_after" hidden>nach dem aktuellen Druck</option></select>
   <input type="datetime-local" id="p_time" style="display:none">
   <div id="p_txt"></div></div>
 <div class="go"><button id="send">An PrintHub senden</button></div>
@@ -143,7 +145,7 @@ select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid 
   <div style="display:flex;justify-content:center;gap:10px;margin-top:14px">
     <button id="pickclear">Kopf leeren</button><button id="pickclose">Zurück</button></div>
 </div></div>
-<div class="ov" id="prev"><div class="dlg" style="width:min(640px,100%)"><h3>Vorschau</h3><div class="muted" id="prevn" style="text-align:center;font-size:12.5px;margin-bottom:10px"></div><img id="big" alt=""><div style="text-align:center;margin-top:12px"><button id="prevclose">Zurück</button></div></div></div>
+<div class="ov" id="prev"><div class="dlg" style="width:min(640px,100%)"><h3>Vorschau</h3><div class="muted" id="prevn" style="text-align:center;font-size:12.5px;margin-bottom:10px"></div><img id="big" alt=""><div class="muted" id="bigleg" style="font-size:12px;text-align:center;margin-top:8px"></div><div style="text-align:center;margin-top:12px"><button id="prevclose">Zurück</button></div></div></div>
 <div class="ov" id="dlg"><div class="dlg">
   <h3 id="dlgt"></h3><div class="muted" id="dlgs" style="text-align:center;font-size:12.5px"></div>
   <div id="dlgb"></div>
@@ -210,6 +212,53 @@ function ringSvg(sp) {
 }
 const WARN = `<svg class="i" viewBox="0 0 24 24" style="color:var(--warn)"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>`;
 
+const RC = {};          // Zwischenspeicher umgefärbter Vorschaubilder
+function rgb(h) { const n = parseInt((h || "#888888").slice(1, 7), 16); return [n >> 16, n >> 8 & 255, n & 255]; }
+function colorPairs(d) {
+  return (d.job.filaments || []).filter(f => f.used && f.color).map(f => {
+    const h = (d.heads || [])[f.head], sp = h && h.spool;
+    return {from: f.color, to: sp && sp.color ? sp.color : f.color};
+  });
+}
+function recolor(src, pairs, cb) {
+  const key = src.length + "|" + pairs.map(p => p.from + p.to).join();
+  if (RC[key]) return cb(RC[key]);
+  if (!pairs.some(p => p.from.toLowerCase() !== p.to.toLowerCase())) return cb(src);
+  const im = new Image();
+  im.onload = () => {
+    const c = document.createElement("canvas"); c.width = im.width; c.height = im.height;
+    const x = c.getContext("2d"); x.drawImage(im, 0, 0);
+    const id = x.getImageData(0, 0, c.width, c.height), a = id.data;
+    const P = pairs.map(p => { const f = rgb(p.from).map(v => Math.max(v, 28)); return {f, ff: f[0] * f[0] + f[1] * f[1] + f[2] * f[2], t: rgb(p.to)}; });
+    for (let i = 0; i < a.length; i += 4) {
+      if (a[i + 3] < 10) continue;
+      let best = null, bd = 1e9, bk = 1;
+      for (const p of P) {
+        let k = (a[i] * p.f[0] + a[i + 1] * p.f[1] + a[i + 2] * p.f[2]) / p.ff;
+        k = Math.max(0, Math.min(1.8, k));
+        const d = Math.hypot(a[i] - k * p.f[0], a[i + 1] - k * p.f[1], a[i + 2] - k * p.f[2]);
+        if (d < bd) { bd = d; best = p; bk = k; }
+      }
+      if (!best || bd > 70) continue;                     // Platte, Hintergrund, Kanten unverändert
+      const t = best.t.map(v => Math.max(v, 28));
+      a[i] = Math.min(255, t[0] * bk); a[i + 1] = Math.min(255, t[1] * bk); a[i + 2] = Math.min(255, t[2] * bk);
+    }
+    x.putImageData(id, 0, 0);
+    cb(RC[key] = c.toDataURL());
+  };
+  im.onerror = () => cb(src);
+  im.src = src;
+}
+function drawThumb() {
+  if (!D || !D.job.thumbnail) return;
+  const pairs = colorPairs(D), differs = pairs.some(p => p.from.toLowerCase() !== p.to.toLowerCase());
+  $("rcl").style.display = differs ? "flex" : "none";
+  const use = differs && $("rc").checked;
+  const set = u => { $("thumb").style.backgroundImage = `url("${u}")`; $("thumb").classList.add("has"); $("thumb").dataset.src = u; };
+  if (!use) return set(D.job.thumbnail);
+  recolor(D.job.thumbnail, pairs, set);
+}
+$("rc") && ($("rc").onchange = drawThumb);
 function show(d) {
   D = d;
   const j = d.job || {}, p = d.printer || {};
@@ -218,10 +267,11 @@ function show(d) {
   $("meta2").textContent = [j.layers ? j.layers + " Schichten" : "", j.changes ? j.changes + " Farbwechsel" : ""].filter(Boolean).join(" · ");
   const th = $("thumb");
   if (j.thumbnail) { th.style.backgroundImage = `url("${j.thumbnail}")`; th.classList.add("has"); }
+  setTimeout(drawThumb, 0);
   $("prname").textContent = p.name || "Drucker";
   let col = "#22b99b", txt = "Bereit";
   if (!p.online) { col = "#f0c674"; txt = "aus – PrintHub schaltet ihn ein"; }
-  else if (p.printing) { col = "#378ADD"; txt = "druckt gerade – kommt in die Warteschlange"; }
+  else if (p.printing) { col = "#378ADD"; txt = `druckt gerade${p.progress != null ? " · " + p.progress + " %" : ""}${p.remaining_min ? " · noch " + fmtT(p.remaining_min * 60).replace(/ \d+ s$/, "") : ""}`; }
   else if (p.state) txt = p.state;
   $("prstate").innerHTML = `PrintHub<span class="dot" style="background:${col}"></span><span style="color:${col}">${esc(txt)}</span>`;
   const used = (j.filaments || []).filter(f => f.used);
@@ -231,6 +281,8 @@ function show(d) {
   MAP = Object.assign({}, d.mapping || {});
   if (!PREFS) PREFS = Object.assign({}, d.prefs || {leveling: true, mesh: "model", flow: false, flow_heads: [0, 1, 2, 3], timelapse: false});
   drawOpts();
+  $("p_after").hidden = !p.printing;
+  if (p.printing && PLAN.mode === "now" && !PLAN.touched) { PLAN.mode = "after"; $("p_mode").value = "after"; planCheck(); }
   $("automap").style.display = d.auto_mapping && Object.keys(d.auto_mapping).some(k => d.auto_mapping[k] !== (MAP[k] ?? +k)) ? "" : "none";
   document.querySelectorAll(".sug").forEach(b => b.onclick = () => doAssign(b.dataset.key, +b.dataset.sid));
   const probs = used.filter(f => !["ok", "unknown"].includes(f.status));
@@ -260,6 +312,7 @@ function card(f) {
   else st = `<div class="st ${f.status === "none" ? "warn" : "bad"}">${esc(problem(f))}</div>`;
   const sg = (f.suggest || [])[0];
   let sug = "";
+  if (f.rest) sug = `<button class="sug" data-key="${esc(h.key)}" data-sid="${f.rest.id}" title="Angebrochene Rolle derselben Sorte – reicht für diesen Druck"><span>♻ Rest aufbrauchen: Rolle #${f.rest.id} (${fmtG(f.rest.remaining)}${f.rest.where ? "" : ", Lager"}) reicht – <b>einsetzen</b></span></button>`;
   if (sg) {
     const s = sg.spool, nm = sg.same ? "Gleiche Rolle" : esc(s.name);
     sug = sg.kind === "head"
@@ -292,7 +345,9 @@ function openPick(fid) {
 }
 $("pickclose").onclick = () => $("pick").classList.remove("on");
 $("pickclear").onclick = () => { $("pick").classList.remove("on"); const h = D.heads[pickF.head]; doAssign(h.key, null); };
-$("thumb").onclick = () => { if (!D || !D.job.thumbnail) return; $("big").src = D.job.thumbnail; $("prevn").textContent = D.name || ""; $("prev").classList.add("on"); };
+$("thumb").onclick = () => { if (!D || !D.job.thumbnail) return; $("big").src = $("thumb").dataset.src || D.job.thumbnail;
+  $("bigleg").innerHTML = D.job.filaments.filter(f => f.used).map(f => { const h = D.heads[f.head] || {}, sp = h.spool;
+    return `<span style="display:inline-flex;gap:5px;align-items:center;margin:0 8px"><i style="width:11px;height:11px;border-radius:50%;background:${f.color}"></i>[${f.id + 1}] → ${esc(h.label || "")}<i style="width:11px;height:11px;border-radius:50%;background:${sp && sp.color || "#555"}"></i></span>`; }).join(""); $("prevn").textContent = D.name || ""; $("prev").classList.add("on"); };
 $("prevclose").onclick = () => $("prev").classList.remove("on");
 
 async function doAssign(key, sid) {
@@ -346,7 +401,7 @@ function sendLabel() {
   $("send").textContent = (PLAN.mode === "now" ? "" : "Planen & ") + (probs ? "trotzdem senden" : "an PrintHub senden");
   $("send").textContent = $("send").textContent[0].toUpperCase() + $("send").textContent.slice(1);
 }
-$("p_mode").onchange = e => { PLAN.mode = e.target.value; if (["at", "end"].includes(PLAN.mode)) { PLAN.time = defaultTime(PLAN.mode); $("p_time").value = PLAN.time; } planCheck(); };
+$("p_mode").onchange = e => { PLAN.mode = e.target.value; PLAN.touched = true; if (["at", "end"].includes(PLAN.mode)) { PLAN.time = defaultTime(PLAN.mode); $("p_time").value = PLAN.time; } planCheck(); };
 $("p_time").onchange = e => { PLAN.time = e.target.value; planCheck(); };
 function usedHeads() { return D ? D.job.filaments.filter(f => f.used).map(f => f.head).sort() : []; }
 function drawOpts() {

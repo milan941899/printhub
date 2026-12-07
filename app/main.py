@@ -2691,7 +2691,7 @@ async def _mr_handle(request, pid, path):
                 except Exception:
                     fn = ""
             oj = _orca_job(fn)
-            if oj and ((oj.get("plan") or {}).get("mode") or "now") != "now":
+            if oj and (oj.get("queued") or await run_in_threadpool(_orca_wants_queue, p, oj)):
                 # geplant: nicht jetzt starten, sondern Warteschlange + Startzeit (falls nicht schon beim Hochladen passiert)
                 try:
                     if not oj.get("queued"):
@@ -2716,7 +2716,7 @@ async def _mr_handle(request, pid, path):
                 fn = ((js.get("result") or js).get("item") or {}).get("path") or \
                      (((js.get("files") or {}).get("local") or {}).get("name")) or ""
                 oj = _orca_job(fn)
-                if fn and oj and ((oj.get("plan") or {}).get("mode") or "now") != "now" and not oj.get("queued"):
+                if fn and oj and not oj.get("queued") and ((oj.get("plan") or {}).get("mode") or "now") != "now":
                     await run_in_threadpool(_orca_queue_planned, p, fn)
             except Exception as e:
                 log.warning("[%s] Geplante Orca-Datei nicht eingereiht: %s", p.id, e)
@@ -2778,6 +2778,8 @@ def _orca_when(plan, secs):
     mode = (plan or {}).get("mode") or "now"
     if mode == "now":
         return None, "", ""
+    if mode == "after":
+        return None, "Start nach dem aktuellen Druck (Druckwächter)", ""
     win, tz = _wcfg()
     now = _local_now(tz)
     secs = int(secs or 0)
@@ -2806,7 +2808,7 @@ def _orca_when(plan, secs):
 
 def _orca_plan_preview(body):
     when, txt, warn = _orca_when(body.get("plan") or {}, body.get("seconds"))
-    return {"ok": True, "text": txt or "Start sofort", "warning": warn, "planned": when is not None}
+    return {"ok": True, "text": txt or "Start sofort", "warning": warn, "planned": when is not None or bool(txt)}
 
 
 def _orca_epoch(when):
@@ -2833,8 +2835,18 @@ def _orca_deliver_at(p, fn):
 def _orca_queued(p, fn, job_id):
     """Datei liegt in der Warteschlange des U1 → geplanten Start eintragen (der Druckwächter startet dann)."""
     job = _orca_job(fn)
-    if not job or ((job.get("plan") or {}).get("mode") or "now") == "now" or not job_id:
+    if not job or not job_id:
         return None
+    mode = (job.get("plan") or {}).get("mode") or "now"
+    if mode in ("now", "after"):
+        if not job.get("queued_busy") and mode == "now":
+            return None
+        job["queued"] = f"{p.id}:{job_id}"
+        with store.lock:
+            store._save()
+        txt = "Start nach dem aktuellen Druck"
+        _qlog(job["queued"], os.path.basename(fn), f"aus Orca: {txt}")
+        return txt
     when, txt, warn = _orca_when(job["plan"], job.get("seconds"))
     if not when:
         return None
@@ -2851,17 +2863,35 @@ def _orca_queued(p, fn, job_id):
     return txt
 
 
+def _orca_wants_queue(p, oj):
+    """Datei aus dem Sendefenster in die Warteschlange statt sofort starten? (geplant, „nach dem aktuellen Druck“
+    oder der U1 druckt gerade)"""
+    if not oj:
+        return False
+    if ((oj.get("plan") or {}).get("mode") or "now") != "now":
+        return True
+    try:
+        busy = bool(p.status().get("printing"))
+    except Exception:
+        busy = False
+    if busy:
+        oj["queued_busy"] = True
+    return busy
+
+
 def _orca_queue_planned(p, fn):
     """U1 ist an, Orca hat hochgeladen: geplante Datei in die Warteschlange statt sofort zu starten."""
     res = p.queue_add([fn])
     jobs = (res or {}).get("queued_jobs") or []
     jid = next((j.get("job_id") for j in reversed(jobs) if os.path.basename(j.get("filename") or "") == os.path.basename(fn)), None)
     txt = _orca_queued(p, fn, jid)
-    notifier.send("queue_add", f"{p.name}: Druck geplant 🕒", f"„{fn}“ – {txt or 'in der Warteschlange'}", "clock", "default")
+    notifier.send("queue_add", f"{p.name}: Druck eingereiht 🕒", f"„{fn}“ – {txt or 'in der Warteschlange'}", "clock", "default")
     return txt
 
 
 orca_send.plan_preview = _orca_plan_preview
+orca_send.rest_limit = lambda: float((settings.get("rest_tip_max") or 0) if settings.get("rest_tip") else 0)
+orca_send.reserve = lambda: float(settings.get("short_reserve_g") or 10)
 orca.deliver_at = _orca_deliver_at
 orca.on_queued = _orca_queued
 

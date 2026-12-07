@@ -142,6 +142,8 @@ class OrcaSend:
         self.assign, self.default_pid = assign, default_pid
         self.data_dir, self.static = data_dir, static_dir
         self.plan_preview = None           # aus main: Planung prüfen (Druckfenster, Zeiten)
+        self.rest_limit = lambda: 0.0      # aus main: „Reste aufbrauchen“ bis zu dieser Restmenge (0 = aus)
+        self.reserve = lambda: 10.0
         self._jobs = {}                    # Kennung → ausgewerteter G-Code (für schnelles Neuladen ohne neue Daten)
         self._dev = {}                     # Drucker → (Zeit, Einstellungen am U1)
         self._lock = threading.Lock()
@@ -190,7 +192,8 @@ class OrcaSend:
             where = pr.location_name(slot) if pr else key
         return {"id": sp["id"], "name": sp["name"], "vendor": sp.get("vendor") or "", "material": sp.get("material") or "",
                 "color": _hex(sp.get("color")), "remaining": None if sp.get("remaining") is None else round(sp["remaining"]),
-                "initial": round(sp["initial"]) if sp.get("initial") else None, "where": where, "slot": key or ""}
+                "initial": round(sp["initial"]) if sp.get("initial") else None, "where": where, "slot": key or "",
+                "filament_id": sp.get("filament_id")}
 
     def check(self, body):
         p = self.printer(body.get("printer"))
@@ -231,6 +234,7 @@ class OrcaSend:
             f.update(self._judge(f, heads, stock))
         st = p.status() if p.online else {}
         printer = {"id": p.id, "name": p.name, "online": bool(p.online),
+                   "progress": st.get("progress"), "remaining_min": st.get("remaining_min"),
                    "state": ("aus" if not p.online else "druckt" if st.get("printing") else
                              "pausiert" if st.get("paused") else "Bereit"),
                    "printing": bool(st.get("printing")), "job": st.get("job") or ""}
@@ -423,7 +427,18 @@ class OrcaSend:
                 out.update(status="short", missing=round(need - sp["remaining"]), after=0)
             else:
                 out.update(status="ok", after=round(sp["remaining"] - need))
-        if out["status"] in ("ok", "unknown"):
+        if out["status"] == "ok":
+            lim = self.rest_limit() if self.rest_limit else 0
+            if lim > 0 and need:
+                res = self.reserve() if self.reserve else 10
+                rest = sorted((o for o in stock if o["id"] != sp["id"] and not o["slot"] and o["remaining"] is not None
+                               and sp.get("filament_id") and o.get("filament_id") == sp["filament_id"]
+                               and need + res <= o["remaining"] <= lim and o["remaining"] < (sp["remaining"] or 0)),
+                              key=lambda o: o["remaining"])
+                if rest:
+                    out["rest"] = rest[0]
+            return out
+        if out["status"] == "unknown":
             return out
         # Vorschläge: dieselbe Rolle (gleiches Filament) bzw. passendes Material+Farbe mit genug Rest
         ref = sp if sp and out["status"] == "short" else {"material": f["type"], "color": f["color"], "vendor": f["vendor"]}
@@ -491,13 +506,13 @@ class OrcaSend:
             except (TypeError, ValueError):
                 pass
         plan = body.get("plan") if isinstance(body.get("plan"), dict) else {}
-        plan = {"mode": plan.get("mode") if plan.get("mode") in ("now", "at", "end", "window") else "now",
+        plan = {"mode": plan.get("mode") if plan.get("mode") in ("now", "at", "end", "window", "after") else "now",
                 "time": str(plan.get("time") or "")[:20]}
         try:
             secs = int(float(body.get("seconds") or 0))
         except (TypeError, ValueError):
             secs = 0
-        if plan["mode"] != "now" and self.plan_preview:
+        if plan["mode"] not in ("now", "after") and self.plan_preview:
             self.plan_preview({"plan": plan, "seconds": secs})          # wirft bei ungültiger Zeit
         jobs[fn] = {"t": now, "printer": pid, "prefs": prefs, "mapping": mapping, "plan": plan, "seconds": secs,
                     "warnings": body.get("warnings") or []}
