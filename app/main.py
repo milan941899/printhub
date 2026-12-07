@@ -251,6 +251,14 @@ def _spool_map():
 
 
 async def index(request):
+    # OrcaSlicers Geräte-Tab (Kennung „BBL-Slicer“ im User-Agent) lädt diese Startseite, weil der U1 in Orca auf
+    # PrintHub zeigt → dort Fluidd des U1 zeigen; ist er aus, bleibt es bei PrintHub
+    if "BBL-Slicer" in (request.headers.get("user-agent") or ""):
+        pid = _mr_default()
+        p = orca.printer(pid) if pid else None
+        if p and p.online:
+            from urllib.parse import urlparse
+            return RedirectResponse(f"http://{urlparse(p.base).hostname}/", status_code=302)
     return page("index.html")
 
 
