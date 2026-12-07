@@ -1747,6 +1747,12 @@ function pcDraw() {
             ${PCK ? `<br>Unterwegs (Tailscale): in Orca zusätzlich als <b>API-Schlüssel</b> <code style="user-select:all">${esc(PCK)}</code>` : ""}
             <br>🧩 <a href="/api/orca/plugin.py?base=${encodeURIComponent(location.protocol + "//" + location.host)}" download="printhub_send.py">Orca-Plugin „PrintHub Senden“ herunterladen</a>
             – Sendefenster mit Köpfen, Rollen und Restmengen (in Orca: Prozess → Sonstiges → „Slicing Pipeline Plugin“)</div>`}
+          ${bambu && p.id ? `<div class="d small" style="padding:4px 0 8px">📥 <b>Sendefenster in OrcaSlicer</b> (wie beim U1):
+            in Orca beim ${esc(p.name || "Drucker")} unter Druckereinstellungen → Allgemein „Drittanbieter-Druck-Host verwenden“ und
+            „3MF statt G-Code verwenden“ einschalten, Host-Typ <b>OctoPrint</b>, Adresse
+            <code style="user-select:all">${esc(location.protocol + "//" + location.host)}/bambu/${esc(p.id)}</code>
+            ${PCK ? ` · API-Schlüssel <code style="user-select:all">${esc(PCK)}</code>` : ""}.
+            Beim Drucken nimmt PrintHub die Datei an, das Plugin „PrintHub Senden“ öffnet das Fenster, und nach „Senden“ geht der Auftrag an Bambuddy.</div>` : ""}
           ${bambu ? "" : pcf(i, "api_key", "Moonraker-API-Schlüssel", p.api_key_set ? "gespeichert – leer = behalten" : "nur falls nötig", 'autocomplete="new-password"', "password")}
           ${pcf(i, "track_usage", "Verbrauch an Spoolman buchen", "Aus, wenn der Drucker selbst bucht (z. B. SpoolLink)", "", "check")}
           ${bambu ? "" : pcf(i, "auto_assign", "Spulen per RFID zuordnen", "Erkennt der Drucker eine Original-Rolle, sucht PrintHub die passende Spule im Lager", "", "check")}
