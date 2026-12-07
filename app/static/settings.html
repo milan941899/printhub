@@ -1744,7 +1744,9 @@ function pcDraw() {
           ${bambu ? "" : pcf(i, "light_pin", "Licht-Ausgang", "Klipper: z. B. caselight oder „led cavity_led“")}
           ${bambu || !p.id ? "" : `<div class="d small" style="padding:4px 0 8px">📥 <b>Adresse für OrcaSlicer</b> (Drucker kann aus sein – PrintHub nimmt Dateien an und schaltet ein):
             <code style="user-select:all">${esc(location.protocol + "//" + location.host)}/mr/${esc(p.id)}</code>
-            ${PCK ? `<br>Unterwegs (Tailscale): in Orca zusätzlich als <b>API-Schlüssel</b> <code style="user-select:all">${esc(PCK)}</code>` : ""}</div>`}
+            ${PCK ? `<br>Unterwegs (Tailscale): in Orca zusätzlich als <b>API-Schlüssel</b> <code style="user-select:all">${esc(PCK)}</code>` : ""}
+            <br>🧩 <a href="/api/orca/plugin.py?base=${encodeURIComponent(location.protocol + "//" + location.host)}" download="printhub_send.py">Orca-Plugin „PrintHub Senden“ herunterladen</a>
+            – Sendefenster mit Köpfen, Rollen und Restmengen (in Orca: Prozess → Sonstiges → „Slicing Pipeline Plugin“)</div>`}
           ${bambu ? "" : pcf(i, "api_key", "Moonraker-API-Schlüssel", p.api_key_set ? "gespeichert – leer = behalten" : "nur falls nötig", 'autocomplete="new-password"', "password")}
           ${pcf(i, "track_usage", "Verbrauch an Spoolman buchen", "Aus, wenn der Drucker selbst bucht (z. B. SpoolLink)", "", "check")}
           ${bambu ? "" : pcf(i, "auto_assign", "Spulen per RFID zuordnen", "Erkennt der Drucker eine Original-Rolle, sucht PrintHub die passende Spule im Lager", "", "check")}

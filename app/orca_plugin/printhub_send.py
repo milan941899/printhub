@@ -1,0 +1,202 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# [tool.orcaslicer.plugin]
+# name = "PrintHub Senden"
+# description = "Vor dem Senden an PrintHub: Köpfe, Spoolman-Rollen, Restmengen und Warnungen prüfen (Snapmaker U1)."
+# version = "__PLUGIN_VERSION__"
+# author = "PrintHub"
+# ///
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# PrintHub-Sendefenster für OrcaSlicer.
+# Läuft im letzten Schritt (G-Code fertig), nur wenn der Drucker in Orca auf PrintHub zeigt. Holt das Fenster
+# von PrintHub, zeigt Köpfe/Rollen/Warnungen und gibt Orca danach frei – Orca lädt dann wie gewohnt zu PrintHub
+# hoch (Briefkasten: einschalten, hochfahren, Warteschlange). „Abbrechen“ stoppt das Hochladen.
+# Einrichten: Prozess-Einstellungen → Sonstiges → „Slicing Pipeline Plugin“ → „PrintHub Senden“ wählen.
+
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import orca
+
+PRINTHUB = "__PRINTHUB_URL__"          # beim Herunterladen aus PrintHub eingesetzt
+HEAD_BYTES = 600_000                   # Anfang (Vorschaubilder) und Ende (Filament-Zusammenfassung) des G-Codes
+TAIL_BYTES = 600_000
+WAIT_MAX = 45 * 60                     # Fenster bleibt höchstens 45 Minuten offen
+
+
+def _host_port(url):
+    u = urllib.parse.urlsplit(url if "://" in url else "http://" + url)
+    return (u.hostname or "").lower(), u.port or (443 if u.scheme == "https" else 80)
+
+
+def _opener():
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))      # Systemproxy nicht benutzen
+
+
+class PrintHub:
+    def __init__(self, key):
+        self.key = key or ""
+
+    def call(self, path, body=None, timeout=20):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(PRINTHUB + "/api/orca/" + path, data=data, method="POST" if data else "GET",
+                                     headers={"Content-Type": "application/json", "X-Api-Key": self.key})
+        try:
+            with _opener().open(req, timeout=timeout) as r:
+                raw = r.read()
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read().decode()).get("error")
+            except Exception:
+                msg = None
+            raise RuntimeError(msg or f"PrintHub antwortet mit {e.code}")
+        except Exception as e:
+            raise RuntimeError(f"PrintHub nicht erreichbar ({e})")
+        return raw.decode("utf-8") if path == "page" else json.loads(raw.decode("utf-8"))
+
+
+def _excerpt(path):
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        head = f.read(min(size, HEAD_BYTES))
+        tail = b""
+        if size > HEAD_BYTES:
+            f.seek(max(HEAD_BYTES, size - TAIL_BYTES))
+            tail = f.read()
+    return head.decode("utf-8", "ignore"), tail.decode("utf-8", "ignore")
+
+
+class SendWindow:
+    """Ein Sendevorgang: Fenster öffnen, Nachrichten der Seite beantworten, auf Senden/Abbrechen warten."""
+
+    def __init__(self, hub, gcode_path, filename):
+        self.hub, self.gcode_path, self.filename = hub, gcode_path, filename
+        self.done = threading.Event()
+        self.result = None                 # "send" | "cancel"
+        self.error = ""
+        self.window = None
+
+    def check(self):
+        head, tail = _excerpt(self.gcode_path)
+        return self.hub.call("check", {"head": head, "tail": tail, "filename": self.filename}, timeout=30)
+
+    def open(self, data):
+        page = self.hub.call("page")
+        blob = json.dumps(data, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+        page = page.replace("__PH_DATA__", blob)
+        self.window = orca.host.ui.create_window(html=page, title="PrintHub – Senden", width=920, height=800,
+                                                 on_message=self.on_message, on_close=self.on_close)
+
+    def post(self, data):
+        w = self.window
+        try:
+            if w is not None and w.is_open():
+                w.post(data)
+        except Exception:
+            pass
+
+    def on_close(self):
+        if not self.done.is_set():
+            self.result = self.result or "cancel"
+            self.done.set()
+
+    def on_message(self, m):
+        if not isinstance(m, dict):
+            return
+        act = m.get("action")
+        if act == "cancel":
+            self.result = "cancel"
+            self.done.set()
+        elif act in ("api", "refresh", "send"):
+            threading.Thread(target=self._work, args=(m,), daemon=True).start()   # nie im UI-Thread warten
+
+    def _work(self, m):
+        act = m.get("action")
+        try:
+            if act == "api":
+                path = str(m.get("path") or "")
+                if path not in ("assign", "check", "job"):
+                    raise RuntimeError("unbekannte Aktion")
+                self.post({"kind": "api", "id": m.get("id"), "ok": True, "data": self.hub.call(path, m.get("body") or {})})
+            elif act == "refresh":
+                self.post({"kind": "data", "data": self.check()})
+            elif act == "send":
+                self.hub.call("job", {"filename": self.filename, "printer": m.get("printer") or "",
+                                      "prefs": m.get("prefs") or {}, "warnings": m.get("warnings") or []})
+                self.result = "send"
+                self.done.set()
+        except Exception as e:
+            if act == "api":
+                self.post({"kind": "api", "id": m.get("id"), "ok": False, "error": str(e)})
+            else:
+                self.post({"kind": "error", "error": str(e)})
+
+    def close(self):
+        try:
+            if self.window is not None and self.window.is_open():
+                self.window.close()
+        except Exception:
+            pass
+
+
+def _cancelled(msg):
+    if callable(getattr(orca.ExecutionResult, "failure", None)) and hasattr(orca, "PluginResult"):
+        return orca.ExecutionResult.failure(orca.PluginResult.FatalError, msg)
+    raise RuntimeError(msg)
+
+
+class PrintHubSendStep(orca.slicing.SlicingPipelineCapabilityBase):
+    def get_name(self):
+        return "PrintHub Senden"
+
+    def execute(self, ctx):
+        if ctx.step != orca.slicing.Step.psGCodePostProcess:
+            return orca.ExecutionResult.skipped()
+        if str(ctx.host or "File").strip().lower() == "file":
+            return orca.ExecutionResult.skipped("Export in eine Datei – kein Sendefenster")
+        get = ctx.config_value
+        target = str(get("print_host") or "").strip().strip('"')
+        port = str(get("printhost_port") or "").strip().strip('"')
+        if target and port and ":" not in target.split("://")[-1]:
+            target += ":" + port
+        if not target or _host_port(target) != _host_port(PRINTHUB):
+            return orca.ExecutionResult.skipped("Drucker zeigt nicht auf PrintHub")
+        path = os.fspath(ctx.gcode_path) if ctx.gcode_path else ""
+        if not path or not os.path.isfile(path):
+            return orca.ExecutionResult.success("Kein G-Code zum Prüfen – normal senden")
+        hub = PrintHub(str(get("printhost_apikey") or "").strip().strip('"'))
+        win = SendWindow(hub, path, os.path.basename(str(ctx.output_name or "")) or os.path.basename(path))
+        try:
+            data = win.check()
+        except Exception as e:
+            data = {"error": str(e)}
+        try:
+            win.open(data)
+        except Exception as e:
+            # Fenster nicht möglich (z. B. PrintHub-Seite nicht abrufbar) → nicht blockieren, normal senden
+            return orca.ExecutionResult.success(f"PrintHub-Fenster nicht verfügbar ({e}) – normal gesendet")
+        try:
+            end = time.time() + WAIT_MAX
+            while not win.done.wait(0.2):
+                if time.time() > end:
+                    win.result = "cancel"
+                    break
+        finally:
+            win.close()
+        if win.result == "send":
+            return orca.ExecutionResult.success("An PrintHub übergeben")
+        return _cancelled("Senden abgebrochen – nichts hochgeladen")
+
+
+@orca.plugin
+class PrintHubSendPlugin(orca.base):
+    def register_capabilities(self):
+        orca.request_permissions(threading=True, network=[PRINTHUB])
+        orca.register_capability(PrintHubSendStep)

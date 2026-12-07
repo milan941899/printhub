@@ -41,6 +41,7 @@ from .shelly import Shelly
 from . import labelprint
 from . import aiscan          # KI-Etiketterkennung (Google Gemini, optional)
 from .orca_proxy import OrcaProxy
+from .orca_send import OrcaSend
 from concurrent.futures import ThreadPoolExecutor as _TPE
 _AI_POOL = _TPE(max_workers=2)
 from .spoolman import Spoolman
@@ -630,7 +631,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         # Stellvertreter für OrcaSlicer (/mr/<drucker>/…): Orca kann sich nicht anmelden → im Heimnetz frei
         # (unterwegs/Tailscale: mit dem API-Schlüssel aus den Einstellungen, in Orca beim Drucker eintragen)
-        if (path.startswith(("/mr/",) + MR_ROOT_PREFIXES) or path in MR_ROOT_EXACT) and (not _is_external(request.client.host if request.client else "")
+        if (path.startswith(("/mr/", "/api/orca/") + MR_ROOT_PREFIXES) or path in MR_ROOT_EXACT) and (not _is_external(request.client.host if request.client else "")
                                         or request.headers.get("x-api-key") == store.data.get("orca_key")):
             return await call_next(request)
         if path in OPEN_PATHS or not _needs_pin(request) or request.headers.get("x-printhub-token") == INTERNAL_TOKEN:
@@ -2708,6 +2709,47 @@ async def _mr_handle(request, pid, path):
                             status_code=200 if ok else 400)
     status, js = orca.offline_answer(p, request.method, path, q)
     return JSONResponse(js, status_code=status)
+
+
+# ---------- Sendefenster des PrintHub-Orca-Plugins ----------
+orca_send = OrcaSend(printers, store, spoolman, lambda p, k, sid: _assign_slot(p, k, sid), lambda: _mr_default(),
+                     DATA_DIR, STATIC)
+ORCA_PLUGIN_VERSION = "1.0.0"
+
+
+async def api_orca(request):
+    act = request.path_params["action"]
+    try:
+        if act == "hello":
+            p = orca_send.printer(request.query_params.get("printer"))
+            return JSONResponse({"printhub": True, "plugin_version": ORCA_PLUGIN_VERSION,
+                                 "printer": p.id if p else None})
+        if act == "page":
+            return HTMLResponse(await run_in_threadpool(orca_send.page))
+        if act == "plugin.py":
+            return await api_orca_plugin(request)
+        body = await request.json() if request.method == "POST" else {}
+        fn = {"check": orca_send.check, "assign": orca_send.do_assign, "job": orca_send.remember_job}.get(act)
+        if not fn:
+            return JSONResponse({"error": "unbekannt"}, status_code=404)
+        return JSONResponse(await run_in_threadpool(fn, body))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except Exception as e:
+        log.exception("Orca-Sendefenster")
+        return JSONResponse({"error": f"Fehler in PrintHub: {e}"}, status_code=500)
+
+
+async def api_orca_plugin(request):
+    """Das Orca-Plugin mit der PrintHub-Adresse dieses Servers zum Herunterladen."""
+    base = (request.query_params.get("base") or str(request.base_url)).rstrip("/")
+    if not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:\d+)?", base):
+        return JSONResponse({"error": "Adresse ungültig"}, status_code=400)
+    with open(os.path.join(os.path.dirname(__file__), "orca_plugin", "printhub_send.py"), encoding="utf-8") as f:
+        src = f.read()
+    src = src.replace("__PRINTHUB_URL__", base).replace("__PLUGIN_VERSION__", ORCA_PLUGIN_VERSION)
+    return Response(src, media_type="text/x-python",
+                    headers={"Content-Disposition": 'attachment; filename="printhub_send.py"'})
 
 
 async def manifest(request):
@@ -5127,6 +5169,7 @@ app = Starlette(
         Route("/machine/{rest:path}", mr_root, methods=["GET", "POST", "PUT", "DELETE"]),
         Route("/access/{rest:path}", mr_root, methods=["GET", "POST", "PUT", "DELETE"]),
         Route("/api/version", mr_root, methods=["GET"]),
+        Route("/api/orca/{action}", api_orca, methods=["GET", "POST"]),
         Route("/api/files/local", mr_root, methods=["POST"]),
         Route("/mr/{pid}/{path:path}", mr_proxy, methods=["GET", "POST", "PUT", "DELETE"]),
         Route("/sw.js", service_worker),

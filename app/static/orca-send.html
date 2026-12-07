@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PrintHub – Senden</title>
+<style>
+:root{--bg:#20262b;--panel:#2a3239;--panel2:#323b43;--text:#dce5eb;--muted:#a4b2bc;--border:#46535d;--green:#22b99b;--green-d:#159e80;
+--warn:#f0c674;--warn-bg:#493f2a;--bad:#e5a297;--bad-bg:#493532;--ok-bg:#21433a;--ok:#7fd3b8;color-scheme:dark}
+@media (prefers-color-scheme: light){:root{--bg:#f4f6f8;--panel:#fff;--panel2:#eef2f5;--text:#1f2a31;--muted:#5d6b75;--border:#d3dbe1;
+--warn:#8a5a00;--warn-bg:#fbefd5;--bad:#b3443a;--bad-bg:#f3e5e3;--ok-bg:#dff3ec;--ok:#0f6e56;color-scheme:light}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+body{padding:22px 26px 14px}
+button{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--border);border-radius:9px;padding:8px 16px;cursor:pointer}
+button:hover{filter:brightness(1.12)}
+.muted{color:var(--muted)}
+svg.i{width:16px;height:16px;vertical-align:-3px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+header{display:flex;gap:18px;align-items:center}
+#thumb{width:96px;height:96px;border-radius:16px;border:1px solid var(--border);background:var(--panel) center/contain no-repeat;flex:none;cursor:zoom-in;
+ background-image:linear-gradient(45deg,transparent 48%,var(--border) 50%,transparent 52%)}
+#thumb.has{background-size:88%;background-color:var(--panel)}
+#file{font-size:20px;font-weight:600;word-break:break-all}
+#meta1{font-size:15px;margin-top:4px}
+#meta2{font-size:13px;margin-top:2px}
+#pr{margin-left:auto;text-align:right;flex:none}
+#prname{font-size:18px;font-weight:600}
+#prstate{font-size:12.5px;margin-top:3px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 4px 0 6px;vertical-align:0}
+h2{font-size:12px;font-weight:500;letter-spacing:.2em;text-align:center;color:var(--muted);margin:22px 0 12px}
+#cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px}
+.card{background:var(--panel);border:1.5px solid var(--border);border-radius:16px;padding:10px;cursor:pointer;position:relative;transition:border-color .15s}
+.card:hover{border-color:var(--muted)}
+.card.s-short,.card.s-mismatch,.card.s-nohead{border-color:var(--bad)}
+.card.s-none{border-color:var(--warn)}
+.pill{display:flex;align-items:center;gap:6px;border-radius:10px;padding:8px 12px;font-weight:600;font-size:16px}
+.pill .n{font-weight:400;font-size:13px;opacity:.85}
+.pill .g{margin-left:auto;font-weight:400;font-size:13px}
+.art{height:150px;display:flex;align-items:center;justify-content:center;position:relative}
+.art .hw{position:relative;display:inline-block;isolation:isolate;height:124px;margin-bottom:22px}
+.art .hw img{height:124px;display:block;filter:drop-shadow(0 6px 8px rgba(0,0,0,.35))}
+.art .fil{position:absolute;left:44%;top:93%;width:3px;height:30px;margin-left:-1.5px;border-radius:2px;z-index:-1}
+.foot{display:flex;align-items:center;gap:10px;margin-top:2px}
+.ring{width:42px;height:42px;flex:none}
+.hn{font-size:16px;font-weight:600;display:flex;align-items:center;gap:6px}
+.sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:130px}
+.bar{height:6px;border-radius:3px;background:var(--border);margin:10px 2px 4px;position:relative;overflow:hidden}
+.bar i{position:absolute;top:0;bottom:0;left:0;border-radius:3px}
+.st{font-size:12px;margin:0 2px}
+.ok{color:var(--ok)} .warn{color:var(--warn)} .bad{color:var(--bad)}
+.sug{margin-top:8px;background:var(--ok-bg);color:var(--ok);border-radius:9px;padding:7px 9px;font-size:12px;display:flex;gap:7px;align-items:center;border:0;width:100%;text-align:left}
+.sug b{font-weight:600}
+.tools{display:flex;justify-content:center;gap:12px;margin:18px 0 4px}
+hr{border:0;border-top:1px solid var(--border);margin:16px 0}
+.opts{display:flex;flex-wrap:wrap;gap:8px 22px;align-items:center}
+.opts label{display:flex;gap:8px;align-items:center;cursor:pointer}
+.opts input{width:18px;height:18px;accent-color:var(--green)}
+.opts .soon{font-size:11.5px;color:var(--muted);margin-left:auto}
+#warnbox{margin-top:12px;background:var(--bad-bg);color:var(--bad);border-radius:10px;padding:8px 12px;font-size:13px;display:none}
+.go{display:flex;justify-content:center;margin-top:16px}
+#send{background:var(--green);border:0;color:#fff;font-size:17px;font-weight:600;padding:13px 46px;border-radius:12px}
+#send.warn{background:#c98a2b}
+#cancel{display:block;margin:10px auto 0;background:none;border:0;color:var(--muted);font-size:13px}
+.ov{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;padding:20px;z-index:5}
+.ov.on{display:flex}
+.dlg{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:16px;width:min(560px,100%);max-height:90vh;overflow:auto}
+.dlg h3{margin:0 0 4px;font-size:16px;text-align:center}
+.list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
+.sp{display:flex;gap:9px;align-items:center;padding:8px;border:1px solid var(--border);border-radius:10px;cursor:pointer;background:var(--panel2)}
+.sp:hover{border-color:var(--green)}
+.sp.cur{border-color:var(--green);box-shadow:0 0 0 1px var(--green) inset}
+.sp .c{width:26px;height:26px;border-radius:50%;flex:none;border:1px solid var(--border)}
+.sp .t{min-width:0}.sp .t div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.grp{font-size:11px;letter-spacing:.12em;color:var(--muted);margin:14px 0 0}
+#big{max-width:100%;max-height:70vh;display:block;margin:auto;border-radius:12px;background:var(--panel2)}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:8px 14px;display:none;z-index:9}
+#busy{position:fixed;inset:0;background:rgba(0,0,0,.25);display:none;z-index:8}
+</style>
+</head>
+<body>
+<header>
+  <div id="thumb" title="Vorschau vergrößern"></div>
+  <div style="min-width:0">
+    <div id="file">…</div>
+    <div id="meta1" class="muted"></div>
+    <div id="meta2" class="muted"></div>
+  </div>
+  <div id="pr"><div id="prname">…</div><div id="prstate" class="muted"></div></div>
+</header>
+<h2>FILAMENT-ZUORDNUNG</h2>
+<div id="cards"></div>
+<div class="tools">
+  <button id="refresh"><svg class="i" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg> Neu laden</button>
+  <button id="auto"><svg class="i" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/></svg> Passende Rollen einsetzen</button>
+</div>
+<hr>
+<div class="opts">
+  <label><input type="checkbox" id="o_level" checked> Bett-Leveling</label>
+  <label><input type="checkbox" id="o_flow"> Flow-Kalibrierung</label>
+  <label><input type="checkbox" id="o_tl"> Zeitraffer</label>
+  <span class="soon" title="PrintHub merkt sich die Auswahl schon – angewendet wird sie mit der nächsten Ausbaustufe">Optionen: in Vorbereitung</span>
+</div>
+<div id="warnbox"></div>
+<div class="go"><button id="send">An PrintHub senden</button></div>
+<button id="cancel">Abbrechen</button>
+
+<div class="ov" id="pick"><div class="dlg">
+  <h3 id="pickt">Rolle wählen</h3><div class="muted" id="picks" style="text-align:center;font-size:12.5px"></div>
+  <div id="pickl"></div>
+  <div style="display:flex;justify-content:center;gap:10px;margin-top:14px">
+    <button id="pickclear">Kopf leeren</button><button id="pickclose">Zurück</button></div>
+</div></div>
+<div class="ov" id="prev"><div class="dlg" style="width:min(640px,100%)"><h3>Vorschau</h3><div class="muted" id="prevn" style="text-align:center;font-size:12.5px;margin-bottom:10px"></div><img id="big" alt=""><div style="text-align:center;margin-top:12px"><button id="prevclose">Zurück</button></div></div></div>
+<div id="busy"></div><div id="toast"></div>
+<script type="application/json" id="phdata">__PH_DATA__</script>
+
+<script>
+const HEAD_IMG = "__HEAD_IMG__".startsWith("__") ? "" : "__HEAD_IMG__";
+let D = null;           // Daten von PrintHub (check)
+const bridge = window.orca && window.orca.postMessage ? window.orca : null;
+const pending = {};
+let seq = 0;
+
+if (bridge) {
+  window.orca.onMessage(m => {
+    if (!m || typeof m !== "object") return;
+    if (m.kind === "api" && pending[m.id]) { const p = pending[m.id]; delete pending[m.id]; m.ok ? p.res(m.data) : p.rej(new Error(m.error || "Fehler")); }
+    else if (m.kind === "data") { busy(false); m.data && m.data.error ? toast(m.data.error) : show(m.data); }
+    else if (m.kind === "error") { busy(false); toast(m.error); }
+  });
+}
+function api(path, body) {
+  if (bridge) return new Promise((res, rej) => { const id = ++seq; pending[id] = {res, rej}; bridge.postMessage({action: "api", id, path, body: body || {}}); });
+  return fetch("/api/orca/" + path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})})
+    .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || r.status); return j; }));
+}
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtG = g => (g == null ? "?" : (g < 10 ? g.toFixed(1) : Math.round(g)).toString().replace(".", ",")) + " g";
+function fmtT(s) { if (!s) return ""; const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + " h " : "") + m + " min" + (h ? "" : " " + x + " s"); }
+function lum(hex) { if (!/^#[0-9a-f]{6}$/i.test(hex || "")) return 0; const n = parseInt(hex.slice(1), 16); return (0.299 * (n >> 16) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) / 255; }
+function toast(t) { const e = $("toast"); e.textContent = t; e.style.display = "block"; clearTimeout(e._t); e._t = setTimeout(() => e.style.display = "none", 4500); }
+function busy(on) { $("busy").style.display = on ? "block" : "none"; }
+
+function headArt(color, state) {
+  if (HEAD_IMG) return `<div class="hw"><div class="fil" style="background:${color || "var(--border)"}"></div><img src="${HEAD_IMG}" alt=""></div>`;
+  const ring = {ok: "#22b99b", unknown: "#7a8a95", short: "#e5a297", mismatch: "#e5a297", nohead: "#e5a297", none: "#f0c674"}[state] || "#5f6b74";
+  return `<svg viewBox="0 0 120 150" height="146" aria-hidden="true">
+    <rect x="52" y="4" width="16" height="12" rx="2" fill="#3a444c" stroke="#5f6b74"/>
+    <rect x="58" y="0" width="4" height="8" fill="${color || "#5f6b74"}" opacity=".9"/>
+    <rect x="30" y="14" width="60" height="92" rx="9" fill="#1b2025" stroke="#4b5862" stroke-width="1.5"/>
+    <rect x="36" y="20" width="48" height="80" rx="6" fill="#262d33"/>
+    <circle cx="60" cy="46" r="15" fill="#1b2025" stroke="#5f6b74" stroke-width="1.5"/>
+    <circle cx="60" cy="46" r="4" fill="#5f6b74"/>
+    <path d="M60 33v26M47 46h26M51 37l18 18M69 37 51 55" stroke="#3a444c" stroke-width="2"/>
+    <g fill="#3a444c">${[0,1,2,3].map(r => [0,1,2,3,4].map(c => `<circle cx="${46 + c * 7}" cy="${72 + r * 6}" r="1.6"/>`).join("")).join("")}</g>
+    <rect x="36" y="95" width="48" height="4" rx="2" fill="${ring}"/>
+    <path d="M50 106h20l-4 10h-12z" fill="#4b5862"/><path d="M56 116h8l-4 7z" fill="#a4b2bc"/>
+    <rect x="58.5" y="123" width="3" height="27" rx="1.5" fill="${color || "#5f6b74"}"/>
+  </svg>`;
+}
+function ringSvg(sp) {
+  const col = sp && sp.color || "#5f6b74";
+  if (!sp) return `<svg class="ring" viewBox="0 0 42 42"><circle cx="21" cy="21" r="17" fill="none" stroke="#5f6b74" stroke-width="2" stroke-dasharray="4 4"/><text x="21" y="26" text-anchor="middle" font-size="15" fill="var(--warn)">?</text></svg>`;
+  const frac = sp.remaining != null && sp.initial ? Math.max(0, Math.min(1, sp.remaining / sp.initial)) : null;
+  const C = 2 * Math.PI * 16;
+  return `<svg class="ring" viewBox="0 0 42 42"><circle cx="21" cy="21" r="16" fill="none" stroke="var(--border)" stroke-width="6"/>
+    <circle cx="21" cy="21" r="16" fill="none" stroke="${col}" stroke-width="6" stroke-dasharray="${frac == null ? C : C * frac} ${C}" transform="rotate(-90 21 21)"/>
+    <circle cx="21" cy="21" r="8" fill="${col}" stroke="var(--border)"/><circle cx="21" cy="21" r="2.5" fill="var(--panel)"/></svg>`;
+}
+const WARN = `<svg class="i" viewBox="0 0 24 24" style="color:var(--warn)"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>`;
+
+function show(d) {
+  D = d;
+  const j = d.job || {}, p = d.printer || {};
+  $("file").textContent = d.name || "Druckauftrag";
+  $("meta1").textContent = [fmtT(j.seconds), j.grams ? fmtG(j.grams) : ""].filter(Boolean).join(" · ");
+  $("meta2").textContent = [j.layers ? j.layers + " Schichten" : "", j.changes ? j.changes + " Farbwechsel" : ""].filter(Boolean).join(" · ");
+  const th = $("thumb");
+  if (j.thumbnail) { th.style.backgroundImage = `url("${j.thumbnail}")`; th.classList.add("has"); }
+  $("prname").textContent = p.name || "Drucker";
+  let col = "#22b99b", txt = "Bereit";
+  if (!p.online) { col = "#f0c674"; txt = "aus – PrintHub schaltet ihn ein"; }
+  else if (p.printing) { col = "#378ADD"; txt = "druckt gerade – kommt in die Warteschlange"; }
+  else if (p.state) txt = p.state;
+  $("prstate").innerHTML = `PrintHub<span class="dot" style="background:${col}"></span><span style="color:${col}">${esc(txt)}</span>`;
+  const used = (j.filaments || []).filter(f => f.used);
+  $("cards").innerHTML = used.map(card).join("") || `<div class="muted" style="grid-column:1/-1;text-align:center">Keine Filamente im G-Code gefunden.</div>`;
+  document.querySelectorAll(".card").forEach(c => c.onclick = e => { if (!e.target.closest(".sug")) openPick(+c.dataset.f); });
+  document.querySelectorAll(".sug").forEach(b => b.onclick = () => doAssign(b.dataset.key, +b.dataset.sid));
+  const probs = used.filter(f => !["ok", "unknown"].includes(f.status));
+  const wb = $("warnbox");
+  wb.style.display = probs.length ? "block" : "none";
+  wb.innerHTML = probs.map(f => `Kopf ${f.head + 1}: ${esc(problem(f))}`).join("<br>");
+  const s = $("send");
+  s.textContent = probs.length ? "Trotzdem senden" : "An PrintHub senden";
+  s.classList.toggle("warn", probs.length > 0);
+  $("auto").style.display = used.some(f => f.suggest && f.suggest.length) ? "" : "none";
+}
+function problem(f) {
+  return {short: `Rolle reicht nicht – es fehlen ${fmtG(f.missing)}`, none: "keine Rolle zugewiesen", mismatch: f.note || "anderes Material im Kopf",
+          nohead: f.note || "Kopf gibt es nicht"}[f.status] || "";
+}
+function card(f) {
+  const h = (D.heads || [])[f.head] || {}, sp = h.spool;
+  const fc = f.color || "#888888", dark = lum(fc) < 0.6;
+  let st = "", bar = "";
+  if (sp && sp.remaining != null) {
+    const base = Math.max(sp.remaining, f.grams, 1);
+    const pctUse = Math.min(100, f.grams / base * 100), pctHave = Math.min(100, sp.remaining / base * 100);
+    bar = `<div class="bar"><i style="width:${pctHave}%;background:color-mix(in srgb,${sp.color || "#888"} 35%,var(--border))"></i><i style="width:${pctUse}%;background:${f.status === "short" ? "var(--bad)" : "var(--green)"}"></i></div>`;
+  }
+  if (f.status === "ok") st = `<div class="st ok">${fmtG(sp.remaining)} da · danach ${fmtG(f.after)}</div>`;
+  else if (f.status === "unknown") st = `<div class="st muted">Restmenge unbekannt</div>`;
+  else st = `<div class="st ${f.status === "none" ? "warn" : "bad"}">${esc(problem(f))}</div>`;
+  const sg = (f.suggest || [])[0];
+  let sug = "";
+  if (sg) {
+    const s = sg.spool, nm = sg.same ? "Gleiche Rolle" : esc(s.name);
+    sug = sg.kind === "head"
+      ? `<div class="sug" style="cursor:default">↔ ${nm} steckt in ${esc(s.where)} (${fmtG(s.remaining)}) – in Orca Filament ${f.id + 1} auf diesen Kopf legen</div>`
+      : `<button class="sug" data-key="${esc(h.key)}" data-sid="${s.id}"><svg class="i" viewBox="0 0 24 24"><path d="m16 3 4 4-4 4M20 7H4M8 21l-4-4 4-4M4 17h16"/></svg><span>${nm} im Lager (${fmtG(s.remaining)}) – <b>${sp ? "tauschen" : "zuweisen"}</b></span></button>`;
+  }
+  return `<div class="card s-${f.status}" data-f="${f.id}">
+    <div class="pill" style="background:${fc};color:${dark ? "#fff" : "#1b1b1b"}"><span class="n">[${f.id + 1}]</span>${esc(f.type || "?")}<span class="g">${fmtG(f.grams)}</span></div>
+    <div class="art">${headArt(sp ? sp.color : "", f.status)}</div>
+    <div class="foot">${ringSvg(sp)}<div style="min-width:0"><div class="hn">${esc(h.label || "Kopf " + (f.head + 1))}${["ok", "unknown"].includes(f.status) ? "" : WARN}</div>
+      <div class="sub" title="${esc(sp ? sp.name : "")}">${sp ? esc(sp.name) : "keine Rolle"}</div></div></div>
+    ${bar}${st}${sug}</div>`;
+}
+
+let pickF = null;
+function openPick(fid) {
+  const f = D.job.filaments.find(x => x.id === fid), h = D.heads[f.head];
+  if (!h) return;
+  pickF = f;
+  $("pickt").textContent = `${h.label} – Rolle wählen`;
+  $("picks").textContent = `Orca: ${f.type || "?"} · ${fmtG(f.grams)} benötigt`;
+  const base = m => (m || "").toUpperCase().replace(/[-+]/g, " ").split(" ")[0];
+  const fits = D.spools.filter(s => base(s.material) === base(f.type)), rest = D.spools.filter(s => base(s.material) !== base(f.type));
+  const item = s => `<div class="sp ${h.spool && h.spool.id === s.id ? "cur" : ""}" data-sid="${s.id}"><div class="c" style="background:${s.color || "#888"}"></div>
+      <div class="t"><div>${esc(s.name)}</div><div class="muted" style="font-size:12px">${fmtG(s.remaining)}${s.where ? " · " + esc(s.where) : ""}${s.remaining != null && s.remaining + 0.5 < f.grams ? ' · <span class="bad">reicht nicht</span>' : ""}</div></div></div>`;
+  $("pickl").innerHTML = (fits.length ? `<div class="grp">PASSENDES MATERIAL</div><div class="list">${fits.map(item).join("")}</div>` : "")
+    + (rest.length ? `<div class="grp">ANDERE ROLLEN</div><div class="list">${rest.map(item).join("")}</div>` : "");
+  document.querySelectorAll("#pickl .sp").forEach(e => e.onclick = () => { $("pick").classList.remove("on"); doAssign(h.key, +e.dataset.sid); });
+  $("pick").classList.add("on");
+}
+$("pickclose").onclick = () => $("pick").classList.remove("on");
+$("pickclear").onclick = () => { $("pick").classList.remove("on"); const h = D.heads[pickF.head]; doAssign(h.key, null); };
+$("thumb").onclick = () => { if (!D || !D.job.thumbnail) return; $("big").src = D.job.thumbnail; $("prevn").textContent = D.name || ""; $("prev").classList.add("on"); };
+$("prevclose").onclick = () => $("prev").classList.remove("on");
+
+async function doAssign(key, sid) {
+  busy(true);
+  try {
+    const r = await api("assign", {printer: D.printer.id, head_key: key, spool_id: sid});
+    if (r.warning) toast(r.warning);
+    refresh();
+  } catch (e) { busy(false); toast(e.message); }
+}
+function refresh() {
+  busy(true);
+  if (bridge) { bridge.postMessage({action: "refresh"}); return; }
+  setTimeout(() => { busy(false); show(D); }, 200);    // Vorschau im Browser
+}
+$("refresh").onclick = refresh;
+$("auto").onclick = async () => {
+  const todo = D.job.filaments.filter(f => f.used && f.suggest && f.suggest[0] && f.suggest[0].kind === "stock");
+  if (!todo.length) return toast("Nichts zu tun");
+  busy(true);
+  try { for (const f of todo) await api("assign", {printer: D.printer.id, head_key: D.heads[f.head].key, spool_id: f.suggest[0].spool.id}); }
+  catch (e) { toast(e.message); }
+  refresh();
+};
+function prefs() { return {leveling: $("o_level").checked, flow: $("o_flow").checked, timelapse: $("o_tl").checked}; }
+$("send").onclick = () => {
+  const warnings = D ? D.job.filaments.filter(f => f.used && !["ok", "unknown"].includes(f.status)).map(f => `Kopf ${f.head + 1}: ${problem(f)}`) : [];
+  if (bridge) { busy(true); bridge.postMessage({action: "send", prefs: prefs(), warnings, printer: D && D.printer.id}); }
+  else toast("Vorschau – in Orca würde jetzt gesendet");
+};
+$("cancel").onclick = () => bridge ? bridge.postMessage({action: "cancel"}) : toast("Vorschau – Abbrechen");
+
+// Startdaten: vom Plugin eingesetzt; im Browser (Vorschau) erfundene Beispieldaten
+let START = null;
+try { START = JSON.parse(document.getElementById("phdata").textContent); } catch (e) {}
+if (START && START.error) toast(START.error);
+show(START && !START.error ? START : {
+  name: "Beispielteil.gcode", printer: {id: "u1", name: "Snapmaker U1", online: false},
+  job: {seconds: 7954, grams: 26.4, layers: 175, changes: 52, thumbnail: "", filaments: [
+    {id: 0, type: "PETG", color: "#1E90FF", grams: 6.9, used: true, status: "ok", head: 0, after: 633, suggest: []},
+    {id: 1, type: "PLA", color: "#8B00FF", grams: 6.3, used: true, status: "short", head: 1, missing: 2, suggest: [{kind: "stock", same: true, spool: {id: 12, name: "Testmarke PLA Lila", remaining: 820}}]},
+    {id: 2, type: "PETG", color: "#FF7F00", grams: 6.8, used: true, status: "none", head: 2, suggest: [{kind: "stock", same: false, spool: {id: 13, name: "Beispiel PETG Orange", remaining: 1000}}]},
+    {id: 3, type: "PLA", color: "#FFD700", grams: 6.3, used: true, status: "mismatch", head: 3, note: "In Orca PLA, im Kopf PETG", suggest: []}]},
+  heads: [{key: "T0", label: "Kopf 1", spool: {id: 10, name: "Beispiel PETG Blau", color: "#1E90FF", remaining: 640, initial: 1000}},
+          {key: "T1", label: "Kopf 2", spool: {id: 11, name: "Testmarke PLA Lila", color: "#8B00FF", remaining: 4.3, initial: 1000}},
+          {key: "T2", label: "Kopf 3", spool: null},
+          {key: "T3", label: "Kopf 4", spool: {id: 14, name: "Beispiel PETG Gelb", color: "#FFD700", remaining: 300, initial: 1000}}],
+  spools: [{id: 12, name: "Testmarke PLA Lila", material: "PLA", color: "#8B00FF", remaining: 820}, {id: 13, name: "Beispiel PETG Orange", material: "PETG", color: "#FF7F00", remaining: 1000}]});
+</script>
+</body>
+</html>
