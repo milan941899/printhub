@@ -139,6 +139,7 @@ select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid 
 <div class="plan"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg> Start
   <select id="p_mode"><option value="now">sofort</option><option value="at">um …</option><option value="end">fertig bis …</option><option value="window">im nächsten Druckfenster</option><option value="after" id="p_after" hidden>nach dem aktuellen Druck</option></select>
   <input type="datetime-local" id="p_time" style="display:none">
+  <span id="p_pre_w" style="display:none;gap:6px;align-items:center">🔥 Vorwärmen <select id="p_pre"><option value="0">aus</option><option value="10">10 min</option><option value="20">20 min</option><option value="30">30 min</option><option value="45">45 min</option></select></span>
   <div id="p_txt"></div></div>
 <div class="go"><button id="send">An PrintHub senden</button></div>
 <button id="cancel">Abbrechen</button>
@@ -303,6 +304,12 @@ function show(d) {
   if (!PREFS) PREFS = Object.assign({}, d.prefs || {leveling: true, mesh: "model", flow: false, flow_heads: [0, 1, 2, 3], timelapse: false});
   drawOpts();
   $("p_after").hidden = !p.printing;
+  const canPre = !!d.job.bed_temp && d.printer && D.printer;
+  $("p_pre_w").style.display = canPre ? "inline-flex" : "none";
+  if (!PREFS._preInit) { PREFS.preheat = canPre ? d.preheat_suggest || 0 : 0; PREFS._preInit = true; }   // je Auftrag: ABS & Co. → 20 min
+  PREFS.preheat_bed = d.job.bed_temp || 0;
+  $("p_pre").value = String(PREFS.preheat || 0);
+  if (PREFS.preheat) planCheck();
   if (p.printing && PLAN.mode === "now" && !PLAN.touched) { PLAN.mode = "after"; $("p_mode").value = "after"; planCheck(); }
   $("automap").style.display = d.auto_mapping && Object.keys(d.auto_mapping).some(k => d.auto_mapping[k] !== (MAP[k] ?? +k)) ? "" : "none";
   document.querySelectorAll(".sug").forEach(b => b.onclick = () => doAssign(b.dataset.key, +b.dataset.sid));
@@ -419,21 +426,26 @@ async function planCheck() {
   const t = $("p_txt"); t.classList.remove("warn");
   $("p_time").style.display = ["at", "end"].includes(PLAN.mode) ? "" : "none";
   sendLabel();
-  if (PLAN.mode === "now") { t.textContent = ""; PLAN_OK = true; return; }
+  const pre = PREFS ? +PREFS.preheat || 0 : 0;
+  if (PLAN.mode === "now" && !pre) { t.textContent = ""; PLAN_OK = true; return; }
   if (!bridge && !D.printer.id) return;
   try {
-    const r = await api("plan", {plan: PLAN, seconds: D.job.seconds || 0});
+    const plan = PLAN.mode === "now" ? {mode: "in", time: String(pre)} : PLAN;
+    const r = await api("plan", {plan, seconds: D.job.seconds || 0, preheat: pre});
+    if (pre && D.job.bed_temp) r.text += ` · Bett ${D.job.bed_temp} °C`;
     t.textContent = r.text + (r.warning ? " – " + r.warning : "") + (D.printer.online ? "" : ` · ${D.printer.name} wird kurz vorher eingeschaltet`);
     t.classList.toggle("warn", !!r.warning); PLAN_OK = true;
   } catch (e) { t.textContent = e.message; t.classList.add("warn"); PLAN_OK = false; }
 }
 function sendLabel() {
   const probs = D ? D.job.filaments.filter(f => f.used && !["ok", "unknown"].includes(f.status)).length : 0;
-  $("send").textContent = (PLAN.mode === "now" ? "" : "Planen & ") + (probs ? "trotzdem senden" : "an PrintHub senden");
+  const pre = PREFS ? +PREFS.preheat || 0 : 0;
+  $("send").textContent = (PLAN.mode === "now" && !pre ? "" : pre && PLAN.mode === "now" ? "Vorwärmen & " : "Planen & ") + (probs ? "trotzdem senden" : "an PrintHub senden");
   $("send").textContent = $("send").textContent[0].toUpperCase() + $("send").textContent.slice(1);
 }
 $("p_mode").onchange = e => { PLAN.mode = e.target.value; PLAN.touched = true; if (["at", "end"].includes(PLAN.mode)) { PLAN.time = defaultTime(PLAN.mode); $("p_time").value = PLAN.time; } planCheck(); };
 $("p_time").onchange = e => { PLAN.time = e.target.value; planCheck(); };
+$("p_pre").onchange = e => { PREFS.preheat = +e.target.value; PREFS._preInit = true; planCheck(); };
 function usedHeads() { return D ? D.job.filaments.filter(f => f.used).map(f => f.head).sort() : []; }
 function drawOpts() {
   const P = PREFS;

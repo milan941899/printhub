@@ -2783,7 +2783,12 @@ def _orca_when(plan, secs):
     win, tz = _wcfg()
     now = _local_now(tz)
     secs = int(secs or 0)
-    if mode == "window":
+    if mode == "in":
+        try:
+            when = now + _td(minutes=max(1, int(float(plan.get("time") or 0))))
+        except ValueError:
+            raise ValueError("Ungültige Wartezeit")
+    elif mode == "window":
         if not secs:
             raise ValueError("Druckdauer unbekannt – „nächstes Druckfenster“ geht nur mit bekannter Dauer")
         when = win.fruehester_start(now, secs)
@@ -2808,7 +2813,11 @@ def _orca_when(plan, secs):
 
 def _orca_plan_preview(body):
     when, txt, warn = _orca_when(body.get("plan") or {}, body.get("seconds"))
-    return {"ok": True, "text": txt or "Start sofort", "warning": warn, "planned": when is not None or bool(txt)}
+    out = {"ok": True, "text": txt or "Start sofort", "warning": warn, "planned": when is not None or bool(txt)}
+    pre = int(body.get("preheat") or 0)
+    if when and pre:
+        out["text"] += f" · vorwärmen ab {(when - _td(minutes=pre)):%H:%M}"
+    return out
 
 
 def _orca_epoch(when):
@@ -2829,7 +2838,8 @@ def _orca_deliver_at(p, fn):
         when, txt, _ = _orca_when(job["plan"], job.get("seconds"))
     except ValueError:
         return None
-    return (_orca_epoch(when) - ORCA_DELIVER_EARLY, txt) if when else None
+    pre = int((job.get("prefs") or {}).get("preheat") or 0) * 60
+    return (_orca_epoch(when) - ORCA_DELIVER_EARLY - pre, txt) if when else None
 
 
 def _orca_queued(p, fn, job_id):
@@ -2890,6 +2900,15 @@ def _orca_queue_planned(p, fn):
 
 
 orca_send.plan_preview = _orca_plan_preview
+
+
+def _orca_plan_abs(plan):
+    win, tz = _wcfg()
+    when = _local_now(tz) + _td(minutes=max(1, int(float(plan.get("time") or 0))))
+    return {"mode": "at", "time": when.strftime("%Y-%m-%dT%H:%M")}
+
+
+orca_send.plan_abs = _orca_plan_abs
 _EMODEL = {}
 
 
@@ -3070,6 +3089,48 @@ def _orca_start_now(fn):
 
 
 orca.on_start_now = _orca_start_now
+
+
+def _orca_preheat_loop():
+    """Geplante Orca-Aufträge mit „vorwärmen“: rechtzeitig vor dem Start das Bett heizen (wärmt den geschlossenen
+    Bauraum mit). Der Druck selbst startet wie geplant über den Druckwächter."""
+    while True:
+        time.sleep(30)
+        try:
+            for fn, job in list((store.data.get("orca_jobs") or {}).items()):
+                pr = job.get("prefs") or {}
+                pre, bed = int(pr.get("preheat") or 0), int(pr.get("preheat_bed") or 0)
+                if not pre or not bed or job.get("preheated") or not job.get("queued"):
+                    continue
+                p = printers.get(job.get("printer") or "")
+                if not p or p.type != "moonraker":
+                    continue
+                try:
+                    when, _, _ = _orca_when(job.get("plan") or {}, job.get("seconds"))
+                except ValueError:
+                    when = None
+                if not when:
+                    continue
+                left = _orca_epoch(when) - time.time()
+                if left < -600:
+                    job["preheated"] = "verpasst"
+                    continue
+                if left > pre * 60 or not p.online:
+                    continue
+                if p.status().get("printing"):
+                    continue
+                p.gcode(f"M140 S{bed}", timeout=10)
+                job["preheated"] = int(time.time())
+                with store.lock:
+                    store._save()
+                log.info("[%s] %s: Bett auf %s °C – Bauraum wird vorgewärmt (Start in %d min)", p.id, fn, bed, max(0, left) // 60)
+                notifier.send("queue_add", f"{p.name}: vorwärmen 🔥", f"„{fn}“ – Bett {bed} °C, Start in {max(0, int(left)) // 60} min. "
+                              f"Haube geschlossen lassen.", "fire", "default")
+        except Exception as e:
+            log.warning("Vorwärmen: %s", e)
+
+
+threading.Thread(target=_orca_preheat_loop, daemon=True).start()
 ORCA_PLUGIN_VERSION = "1.4.0"
 
 

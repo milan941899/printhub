@@ -103,7 +103,16 @@ def parse_job(head, tail):
     if mm:
         x0, y0, x1, y1 = (float(v) for v in mm.groups())
         mesh = {"w": round(abs(x1 - x0)), "h": round(abs(y1 - y0))}
-    return {"filaments": fils, "grams": round(sum(f["grams"] for f in fils), 1), "seconds": secs,
+    bed = None
+    bt = (_cfg(text, "curr_bed_type") or "").strip('"').lower()
+    key = ("textured_cool_plate" if "textured" in bt and "cool" in bt else "cool_plate" if "cool" in bt else
+           "eng_plate" if "engineering" in bt else "supertack_plate" if "supertack" in bt else
+           "textured_plate" if "textured" in bt else "hot_plate" if bt else "")
+    if key:
+        temps = _nums(_cfg(text, key + "_temp_initial_layer"))
+        used_t = [t for i, t in enumerate(temps) if i < len(fils) and fils[i]["used"]] or temps
+        bed = int(max(used_t)) if used_t else None
+    return {"filaments": fils, "grams": round(sum(f["grams"] for f in fils), 1), "seconds": secs, "bed_temp": bed,
             "layers": int(_nums(layers)[0]) if _nums(layers) else None,
             "changes": int(_nums(changes)[0]) if _nums(changes) else None,
             "thumbnail": thumb, "printer_model": printer.strip('"'), "mesh": mesh}
@@ -112,7 +121,8 @@ def parse_job(head, tail):
 DEFAULT_PREFS = {"leveling": True, "mesh": "model", "flow": False, "flow_heads": [0, 1, 2, 3], "timelapse": False,
                  "noodle": True, "noodle_sen": "low", "clean_bed": True, "clean_bed_sen": "low",
                  "entangle": False, "entangle_sen": "medium", "refill": True, "refill_any_color": False,
-                 "light_off": False, "chamber": "auto"}
+                 "light_off": False, "chamber": "auto", "preheat": 0, "preheat_bed": 0}
+HOT_MATS = ("ABS", "ASA", "PC", "PA", "PET", "PPS")      # Bauraum vorwärmen lohnt sich
 SEN2 = ("low", "high")
 SEN3 = ("low", "medium", "high")
 
@@ -131,6 +141,13 @@ def clean_prefs(raw, base=None):
     for k, allowed in (("noodle_sen", SEN2), ("clean_bed_sen", SEN2), ("entangle_sen", SEN3)):
         if raw.get(k) in allowed:
             out[k] = raw[k]
+    try:
+        if "preheat" in raw:
+            out["preheat"] = max(0, min(60, int(raw["preheat"])))
+        if "preheat_bed" in raw:
+            out["preheat_bed"] = max(0, min(120, int(raw["preheat_bed"])))
+    except (TypeError, ValueError):
+        pass
     if isinstance(raw.get("flow_heads"), list):
         out["flow_heads"] = sorted({int(h) for h in raw["flow_heads"] if str(h).isdigit() and 0 <= int(h) < 8})
     return out
@@ -142,6 +159,7 @@ class OrcaSend:
         self.assign, self.default_pid = assign, default_pid
         self.data_dir, self.static = data_dir, static_dir
         self.plan_preview = None           # aus main: Planung prüfen (Druckfenster, Zeiten)
+        self.plan_abs = None               # aus main: „in X min“ → feste Startzeit
         self.rest_limit = lambda: 0.0      # aus main: „Reste aufbrauchen“ bis zu dieser Restmenge (0 = aus)
         self.reserve = lambda: 10.0
         self._jobs = {}                    # Kennung → ausgewerteter G-Code (für schnelles Neuladen ohne neue Daten)
@@ -269,6 +287,7 @@ class OrcaSend:
                 "mapping": {str(k): v for k, v in mapping.items()},
                 "auto_mapping": {str(k): v for k, v in auto.items()},
                 "prefs": self.prefs_for(p, body.get("prefs")),
+                "preheat_suggest": 20 if any(base_mat(f["type"]) in HOT_MATS for f in used) else 0,
                 "chamber": self.chamber_info(p, [f["type"] for f in used]),
                 "name": os.path.basename(body.get("filename") or "")}
 
@@ -532,12 +551,16 @@ class OrcaSend:
             except (TypeError, ValueError):
                 pass
         plan = body.get("plan") if isinstance(body.get("plan"), dict) else {}
-        plan = {"mode": plan.get("mode") if plan.get("mode") in ("now", "at", "end", "window", "after") else "now",
+        plan = {"mode": plan.get("mode") if plan.get("mode") in ("now", "at", "end", "window", "after", "in") else "now",
                 "time": str(plan.get("time") or "")[:20]}
         try:
             secs = int(float(body.get("seconds") or 0))
         except (TypeError, ValueError):
             secs = 0
+        if prefs.get("preheat") and plan["mode"] == "now":
+            plan = {"mode": "in", "time": str(prefs["preheat"])}       # erst vorwärmen, dann starten
+        if plan["mode"] == "in" and self.plan_abs:
+            plan = self.plan_abs(plan)                                  # „in 20 min“ → feste Uhrzeit
         if plan["mode"] not in ("now", "after") and self.plan_preview:
             self.plan_preview({"plan": plan, "seconds": secs})          # wirft bei ungültiger Zeit
         jobs[fn] = {"t": now, "printer": pid, "prefs": prefs, "mapping": mapping, "plan": plan, "seconds": secs,
