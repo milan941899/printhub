@@ -128,6 +128,7 @@ function bind() {
         b.textContent = "⏻ Trotzdem aus?"; b.dataset.force = "1"; armed = key; toast(r.message);
         setTimeout(() => { if (armed === key) { armed = null; draw(); } }, 8000); return;
       }
+      if (r && r.message) { toast(r.message); setTimeout(poll, 800); return; }
       toast({stop: "Druck wird abgebrochen", pause: "Pausiert", resume: "Geht weiter", power_on: "Wird eingeschaltet …",
              power_off: "Wird ausgeschaltet …", light_on: "Licht an", light_off: "Licht aus"}[a] || "OK");
       setTimeout(poll, 800);

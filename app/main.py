@@ -3049,7 +3049,29 @@ def _orca_control(body):
     if act in ("light_on", "light_off"):
         if not hasattr(p, "set_light"):
             raise ValueError("Licht wird nicht unterstützt")
-        p.set_light(act == "light_on")
+        on = act == "light_on"
+        busy = _FEEDING.get(p.id)
+        if p.type == "moonraker":
+            # Klipper arbeitet Befehle nacheinander ab – läuft gerade Laden/Entladen o. Ä., wartet das Licht dahinter.
+            # Darum im Hintergrund schalten statt das Fenster warten (und mit Zeitüberschreitung scheitern) zu lassen.
+            res = {}
+
+            def run():
+                try:
+                    p.set_light(on)
+                except Exception as e:
+                    res["err"] = e
+                    log.info("[%s] Licht %s: %s", p.id, "an" if on else "aus", e)
+            t = threading.Thread(target=run, daemon=True)
+            t.start()
+            t.join(3)
+            if t.is_alive():
+                return {"ok": True, "message": "Licht kommt, sobald der U1 frei ist" +
+                        (f" (Kopf {busy[1] + 1} wird gerade {'geladen' if busy[2] == 'load' else 'entladen'})" if busy else "")}
+            if res.get("err"):
+                raise ValueError(f"Licht nicht geschaltet: {str(res['err'])[:120]}")
+            return {"ok": True, "message": "Licht an" if on else "Licht aus"}
+        p.set_light(on)
         return {"ok": True}
     if act not in ("pause", "resume", "stop"):
         raise ValueError("Unbekannte Aktion")
@@ -4884,10 +4906,10 @@ async def api_light(request):
         return JSONResponse({"error": "Licht wird nicht unterstützt"}, status_code=400)
     b = await request.json()
     try:
-        await run_in_threadpool(p.set_light, bool(b.get("on")))
+        r = await run_in_threadpool(_orca_control, {"printer": p.id, "action": "light_on" if b.get("on") else "light_off"})
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=400)
-    return JSONResponse({"ok": True})
+    return JSONResponse({"ok": True, "message": (r or {}).get("message") or ""})
 
 
 async def api_chamber_fan(request):
