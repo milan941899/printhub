@@ -3125,7 +3125,17 @@ def _orca_feed(p, act, head):
         try:
             p.gcode(f"AUTO_FEEDING EXTRUDER={n} {'LOAD' if act == 'load' else 'UNLOAD'}=1", timeout=600)
             log.info("[%s] Kopf %d: Filament %s fertig (Orca-Seitenleiste)", p.id, n + 1, what)
-            notifier.send("feed", f"{p.name}: Kopf {n + 1} {'geladen' if act == 'load' else 'entladen'} ✓", "", "white_check_mark", "low")
+            # Laden/Entladen bewegt das Bett → gemerkte Parkhöhe verfällt; gleich wieder auf Prüfhöhe parken,
+            # damit die nächste Plattenprüfung automatisch vergleichen kann
+            park = ""
+            try:
+                time.sleep(2)
+                park = kguard.park(p) or ""
+            except Exception as e:
+                park = f"nicht geparkt ({e})"
+            log.info("[%s] nach dem %s: %s", p.id, what, park or "Parken nicht eingerichtet")
+            notifier.send("feed", f"{p.name}: Kopf {n + 1} {'geladen' if act == 'load' else 'entladen'} ✓",
+                          park, "white_check_mark", "low")
         except Exception as e:
             log.warning("[%s] Kopf %d %s: %s", p.id, n + 1, what, e)
             notifier.send("error", f"{p.name}: Kopf {n + 1} {what} fehlgeschlagen ⚠", str(e)[:300], "warning", "high")
