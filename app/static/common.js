@@ -282,3 +282,72 @@
   });
 })();
 
+
+// PrintHub-App (Android): NFC über die App als „NDEFReader“ – geht dort auch über http, ohne Browser-Flags.
+// Außerdem Farbe der Statusleiste passend zum Theme.
+(function () {
+  const N = window.PHNative;
+  if (!N) return;
+  const bar = () => { try {
+    const bg = getComputedStyle(document.body || document.documentElement).backgroundColor;
+    N.bar(/rgba\(.*,\s*0\)$/.test(bg) ? getComputedStyle(document.documentElement).backgroundColor : bg);
+  } catch (e) {} };
+  document.addEventListener("DOMContentLoaded", bar);
+  new MutationObserver(() => setTimeout(bar, 50)).observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
+  try { Object.defineProperty(navigator, "vibrate", {configurable: true, value: ms => { N.vibrate(+(Array.isArray(ms) ? ms[0] : ms) || 100); return true; }}); } catch (e) {}
+  if (!N.nfc() || "NDEFReader" in window) return;
+  const readers = new Set(), writes = {};
+  const sync = () => N.scan(readers.size > 0);
+  const bytes = d => typeof d === "string" ? new TextEncoder().encode(d)
+    : d instanceof ArrayBuffer ? new Uint8Array(d)
+    : ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength)
+    : new TextEncoder().encode(JSON.stringify(d));
+  const b64 = u => { let s = ""; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); };
+  const unb64 = s => { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
+  const off = () => new DOMException("NFC ist am Handy ausgeschaltet (Einstellungen → NFC)", "NotReadableError");
+  window.__phNfc = {
+    read(serial, recs) {
+      const message = {records: recs.map(r => ({recordType: r.recordType, mediaType: r.mediaType,
+        encoding: r.recordType === "text" ? "utf-8" : undefined, data: new DataView(unb64(r.data).buffer)}))};
+      readers.forEach(rd => { const ev = new Event("reading"); ev.serialNumber = serial; ev.message = message; rd.dispatchEvent(ev); });
+    },
+    wrote(id, ok, err) {
+      const w = writes[id]; if (!w) return; delete writes[id];
+      ok ? w.res() : w.rej(new DOMException(err || "NFC-Fehler", err === "abgebrochen" ? "AbortError" : "NetworkError"));
+    },
+    cancelAll() {
+      for (const id of Object.keys(writes)) { N.cancelWrite(id); writes[id].rej(new DOMException("abgebrochen", "AbortError")); delete writes[id]; }
+    },
+  };
+  class NDEFReader extends EventTarget {
+    constructor() {
+      super(); this.onreading = null; this.onreadingerror = null;
+      this.addEventListener("reading", e => this.onreading && this.onreading(e));
+      this.addEventListener("readingerror", e => this.onreadingerror && this.onreadingerror(e));
+    }
+    async scan(opt = {}) {
+      if (!N.nfcOn()) throw off();
+      const sig = opt.signal;
+      if (sig && sig.aborted) throw new DOMException("abgebrochen", "AbortError");
+      readers.add(this); sync();
+      if (sig) sig.addEventListener("abort", () => { readers.delete(this); sync(); });
+    }
+    write(msg, opt = {}) {
+      if (!N.nfcOn()) return Promise.reject(off());
+      const recs = (typeof msg === "string" ? [{recordType: "text", data: msg}] : (msg.records || [])).map(r => {
+        const t = r.recordType;
+        if (t === "url" || t === "absolute-url" || t === "text")
+          return {t: t === "text" ? "text" : "url", data: typeof r.data === "string" ? r.data : new TextDecoder().decode(bytes(r.data))};
+        return {t: "mime", type: r.mediaType || (t === "mime" ? "application/octet-stream" : t), data: b64(bytes(r.data))};
+      });
+      const id = Math.random().toString(36).slice(2, 14);
+      return new Promise((res, rej) => {
+        writes[id] = {res, rej};
+        N.write(id, JSON.stringify(recs));
+        const sig = opt.signal;
+        if (sig) sig.addEventListener("abort", () => { if (writes[id]) { N.cancelWrite(id); delete writes[id]; rej(new DOMException("abgebrochen", "AbortError")); } });
+      });
+    }
+  }
+  window.NDEFReader = NDEFReader;
+})();

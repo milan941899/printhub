@@ -1899,7 +1899,10 @@ document.addEventListener("input", e => {
   if (["w-gross", "w-empty"].includes(e.target.id)) weighCalc();
   if (["a-gross", "a-empty"].includes(e.target.id)) addCalc();
 });
-function closeM() { document.querySelectorAll(".modal").forEach(m => m.classList.remove("open")); }
+function closeM() {
+  document.querySelectorAll(".modal").forEach(m => m.classList.remove("open"));
+  try { window.__phNfc && __phNfc.cancelAll(); } catch {}      // App: offenes Tag-Schreiben nicht stehen lassen
+}
 // Fenster schließen nur über „Abbrechen“/„Schließen“ – nicht per Klick daneben oder Esc (sonst gehen Eingaben verloren)
 function openAdd(fid) {
   $("a-fil").innerHTML = D.filaments.map(f => `<option value="${f.id}" ${f.id === fid ? "selected" : ""}>${esc(f.vendor)} · ${esc(f.name)} ${esc(f.material)}</option>`).join("");

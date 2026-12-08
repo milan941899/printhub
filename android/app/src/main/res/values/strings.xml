@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="s_lager">Lager</string>
+    <string name="s_scan">Rolle scannen</string>
+    <string name="s_server">Server-Adresse</string>
+</resources>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="lager" android:enabled="true" android:shortcutShortLabel="@string/s_lager">
+        <intent android:action="de.printhub.app.OPEN" android:targetPackage="de.printhub.app"
+            android:targetClass="de.printhub.app.MainActivity" android:data="ph:/lager"/>
+    </shortcut>
+    <shortcut android:shortcutId="scan" android:enabled="true" android:shortcutShortLabel="@string/s_scan">
+        <intent android:action="de.printhub.app.OPEN" android:targetPackage="de.printhub.app"
+            android:targetClass="de.printhub.app.MainActivity" android:data="ph:/lager#scan"/>
+    </shortcut>
+    <shortcut android:shortcutId="server" android:enabled="true" android:shortcutShortLabel="@string/s_server">
+        <intent android:action="de.printhub.app.SERVER" android:targetPackage="de.printhub.app"
+            android:targetClass="de.printhub.app.MainActivity"/>
+    </shortcut>
+</shortcuts>
