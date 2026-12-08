@@ -77,6 +77,7 @@ def parse_job(head, tail):
     colors = _list(_cfg(text, "filament_colour"))
     vendors = _list(_cfg(text, "filament_vendor"))
     names = _list(_cfg(text, "filament_settings_id"))
+    costs = _nums(_cfg(text, "filament_cost"))            # €/kg aus dem Orca-Profil
     n = max(len(grams), len(types), len(colors))
     fils = []
     for i in range(n):
@@ -85,7 +86,8 @@ def parse_job(head, tail):
                      "type": types[i] if i < len(types) else "",
                      "color": _hex(colors[i] if i < len(colors) else ""),
                      "vendor": vendors[i] if i < len(vendors) else "",
-                     "profile": names[i] if i < len(names) else ""})
+                     "profile": names[i] if i < len(names) else "",
+                     "cost_kg": costs[i] if i < len(costs) else None})
     if fils and not any(f["used"] for f in fils):       # keine Grammangabe → alles als benutzt anzeigen
         for f in fils:
             f["used"] = True
@@ -289,8 +291,8 @@ class OrcaSend:
         est = None
         if self.estimate:
             try:
-                gb = [((heads[f["head"]]["spool"] or {}).get("id") if f["head"] < len(heads) else None, f["grams"])
-                      for f in job["filaments"] if f["used"]]
+                gb = [((heads[f["head"]]["spool"] or {}).get("id") if f["head"] < len(heads) else None, f["grams"],
+                       f.get("cost_kg")) for f in job["filaments"] if f["used"]]
                 est = self.estimate(p, job.get("seconds"), gb)
             except Exception as e:
                 log.debug("Kostenschätzung: %s", e)

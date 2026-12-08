@@ -2944,18 +2944,35 @@ def _orca_estimate(p, seconds, grams_by_spool):
         out.update(energy_kwh=round(a + b * h, 3), samples=n)
         if p.price_kwh:
             out["energy_cost"] = round((a + b * h) * p.price_kwh, 2)
-    fc, known = 0.0, True
-    for sid, g in grams_by_spool:
-        cpg = p.spool_cost_per_g(sid) if sid else None
-        if cpg is None:
+    fc, known, src = 0.0, True, set()
+    for item in grams_by_spool:
+        sid, g = item[0], item[1]
+        orca_kg = item[2] if len(item) > 2 else None
+        cpg = None
+        sp = None
+        try:
+            sp = spoolman.spool(sid) if sid else None
+        except Exception:
+            sp = None
+        if sp and sp.get("price") and sp.get("initial"):         # 1. Preis der Rolle in Spoolman
+            cpg = float(sp["price"]) / float(sp["initial"])
+            src.add("Spoolman")
+        elif orca_kg:                                             # 2. Preis aus dem Orca-Profil
+            cpg = float(orca_kg) / 1000
+            src.add("Orca-Profil")
+        else:                                                     # 3. Ersatzpreis aus den Einstellungen
             fb = float(settings.get("fallback_price_kg") or 0)
-            cpg = fb / 1000 if fb > 0 else None
+            if fb > 0:
+                cpg = fb / 1000
+                src.add("Ersatzpreis")
         if cpg is None:
             known = False
             continue
         fc += cpg * g
-    if grams_by_spool and known:
+    if grams_by_spool and (known or fc):
         out["filament_cost"] = round(fc, 2)
+        out["filament_partial"] = not known
+        out["filament_source"] = ", ".join(sorted(src))
     if p.wear_per_h and h:
         out["wear_cost"] = round(p.wear_per_h * h, 2)
     parts = [out[k] for k in ("filament_cost", "energy_cost", "wear_cost") if out[k] is not None]

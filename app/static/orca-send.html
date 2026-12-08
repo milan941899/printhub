@@ -290,13 +290,15 @@ function show(d) {
   const e = d.estimate;
   if (e && (e.total != null || e.energy_kwh != null)) {
     const parts = [];
-    if (e.filament_cost != null) parts.push("Filament " + eu(e.filament_cost));
+    if (e.filament_cost != null) parts.push(`<span title="Preis aus: ${esc(e.filament_source || "?")}">Filament ${e.filament_partial ? "≥ " : ""}${eu(e.filament_cost)}</span>`);
+    else parts.push('<span title="Weder in Spoolman noch im Orca-Profil ist ein Preis hinterlegt">Filament: kein Preis</span>');
     if (e.energy_cost != null) parts.push(`Strom ${eu(e.energy_cost)} (${String(e.energy_kwh).replace(".", ",")} kWh)`);
     else if (e.energy_kwh != null) parts.push(`Strom ${String(e.energy_kwh).replace(".", ",")} kWh`);
     if (e.wear_cost) parts.push("Verschleiß " + eu(e.wear_cost));
     $("cost").innerHTML = (e.total != null ? `<b style="color:var(--text);font-weight:600">≈ ${eu(e.total)}</b> · ` : "") + parts.join(" · ")
       + (e.samples ? "" : ' · <span title="Erst nach 3 gemessenen Drucken">Strom: noch zu wenig Messwerte</span>');
-    $("cost").title = e.samples ? `Strom geschätzt aus ${e.samples} gemessenen Drucken` : "";
+    $("cost").title = (e.samples ? `Strom geschätzt aus ${e.samples} gemessenen Drucken` : "") +
+      (e.filament_source ? ` · Filamentpreis aus: ${e.filament_source}` : "");
   } else $("cost").textContent = "";
   const ep = p.end_photo ? new Date(p.end_photo * 1000) : null;
   $("plate").innerHTML = (ep ? `Platte: <button class="lnk" id="pl_end">Endfoto ${ep.toLocaleDateString("de-DE", {day: "2-digit", month: "2-digit"})} ${ep.toLocaleTimeString("de-DE", {hour: "2-digit", minute: "2-digit"})}</button>` : "")
