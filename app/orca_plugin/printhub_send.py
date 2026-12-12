@@ -15,6 +15,7 @@
 # hoch (Briefkasten: einschalten, hochfahren, Warteschlange). „Abbrechen“ stoppt das Hochladen.
 # Einrichten: Prozess-Einstellungen → Sonstiges → „Slicing Pipeline Plugin“ → „PrintHub Senden“ wählen.
 
+import base64
 import json
 import os
 import re
@@ -348,32 +349,42 @@ const api = (path, body) => new Promise((res, rej) => { const id = ++seq; pend[i
 const st = t => document.getElementById("s").textContent = t;
 const img = document.getElementById("i");
 function show(d) { if (d && d.data) img.src = d.data; }
-// Live: echter Videostream von PrintHub; geht der nicht (Kamera ohne Stream, z. B. A1), Einzelbilder alle 3 s
-let streaming = false;
-if (Q.kind === "live" && Q.stream) {
-  streaming = true;
-  img.onerror = () => { if (streaming) { streaming = false; img.onerror = null; load(); } };
-  img.onload = () => { if (streaming) st((Q.title || "") + " · Live-Stream"); };
-  img.src = Q.stream;
-}
+// Live: Das Plugin liest den Videostream von PrintHub und reicht die Bilder durch (das Fenster selbst darf
+// nichts von außen laden). Kommt nichts (Kamera ohne Stream, z. B. A1): Einzelbilder alle 3 s.
+let streaming = Q.kind === "live" && !!Q.stream, frames = 0, t0 = Date.now(), last = 0;
+if (b) b.onMessage(m => {
+  if (!m || m.kind !== "frame" || !streaming) return;
+  img.src = m.data; frames++; last = Date.now();
+  const s = (Date.now() - t0) / 1000;
+  if (s > 2) { st((Q.title || "") + " · Live-Stream · " + (frames / s).toFixed(1) + " Bilder/s"); if (s > 10) { frames = 0; t0 = Date.now(); } }
+  else st((Q.title || "") + " · Live-Stream");
+});
+if (b && streaming) b.onMessage(m => { if (m && m.kind === "streamend" && streaming) { streaming = false; load(); } });
 async function load() {
   if (streaming) return;
   try {
     const d = Q.kind === "ask" ? await api("askphoto", {id: Q.id}) : await api("photo", {printer: Q.printer, kind: Q.kind});
     show(d);
-    st((Q.title || "") + " · " + (Q.kind === "live" ? "live, alle 3 s · " + new Date().toLocaleTimeString("de-DE") : "Foto"));
+    st((Q.title || "") + " · " + (Q.kind === "live" ? "Einzelbild alle 3 s · " + new Date().toLocaleTimeString("de-DE") : "Foto"));
   } catch (e) { st("Fehler: " + e.message); }
-  if (Q.kind === "live") setTimeout(load, 3000);
+  if (Q.kind === "live" && !streaming) setTimeout(load, 3000);
 }
-if (!streaming) { if (Q.data) show({data: Q.data}); load(); }
-else st("Stream wird verbunden …");
+if (Q.data) show({data: Q.data});
+if (streaming) {
+  st("Stream wird verbunden …");
+  b.postMessage({action: "stream"});
+  setTimeout(() => { if (streaming && !last) { streaming = false; load(); } }, 8000);
+} else load();
 </script></body></html>"""
 
 
 class Zoom:
-    """Kamerabild groß in einem eigenen Fenster (Seitenleiste ist zu schmal); live: alle 3 s neu."""
+    """Kamerabild groß in einem eigenen Fenster (Seitenleiste ist zu schmal); live als Videostream."""
     window = None
     hub = None
+    q = {}
+    gen = 0
+    FPS = 8
 
     @classmethod
     def show(cls, hub, q):
@@ -383,8 +394,9 @@ class Zoom:
         if q["kind"] not in ("live", "end", "ask"):
             raise RuntimeError("unbekanntes Bild")
         if q["kind"] == "live" and q["printer"]:
-            q["stream"] = PRINTHUB + "/api/orca/stream?" + urllib.parse.urlencode(
-                {"printer": q["printer"], "k": hub.key, "t": int(time.time())})
+            q["stream"] = True
+        cls.q = q
+        cls.gen += 1
         blob = json.dumps(q, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
         try:
             if cls.window is not None and cls.window.is_open():
@@ -398,11 +410,58 @@ class Zoom:
     @classmethod
     def on_close(cls):
         cls.window = None
+        cls.gen += 1                       # laufenden Stream beenden
 
     @classmethod
     def on_message(cls, m):
         if isinstance(m, dict) and m.get("action") == "api":
             threading.Thread(target=cls._api, args=(m,), daemon=True).start()
+        elif isinstance(m, dict) and m.get("action") == "stream" and cls.q.get("stream"):
+            threading.Thread(target=cls._stream, args=(cls.gen, cls.q["printer"]), daemon=True).start()
+
+    @classmethod
+    def _stream(cls, gen, printer):
+        """MJPEG von PrintHub lesen, einzelne JPEGs heraustrennen und (gedrosselt) ans Fenster schicken."""
+        url = PRINTHUB + "/api/orca/stream?" + urllib.parse.urlencode({"printer": printer})
+        req = urllib.request.Request(url, headers={"X-Api-Key": cls.hub.key})
+        got = False
+        try:
+            with _opener().open(req, timeout=10) as r:
+                buf, nxt = b"", 0.0
+                while gen == cls.gen and cls.window is not None:
+                    chunk = r.read1(65536) if hasattr(r, "read1") else r.read(16384)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while True:
+                        a = buf.find(b"\xff\xd8")
+                        if a < 0:
+                            buf = buf[-1:]
+                            break
+                        e = buf.find(b"\xff\xd9", a + 2)
+                        if e < 0:
+                            buf = buf[a:]
+                            if len(buf) > 8_000_000:
+                                buf = b""
+                            break
+                        jpg, buf = buf[a:e + 2], buf[e + 2:]
+                        now = time.time()
+                        if now >= nxt:            # nicht schneller als FPS (überzählige Bilder auslassen)
+                            nxt = now + 1.0 / cls.FPS
+                            got = True
+                            cls._post({"kind": "frame", "data": "data:image/jpeg;base64," + base64.b64encode(jpg).decode()})
+        except Exception:
+            pass
+        if gen == cls.gen:
+            cls._post({"kind": "streamend", "had": got})
+
+    @classmethod
+    def _post(cls, msg):
+        try:
+            if cls.window is not None:
+                cls.window.post(msg)
+        except Exception:
+            pass
 
     @classmethod
     def _api(cls, m):
