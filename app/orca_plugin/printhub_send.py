@@ -346,8 +346,18 @@ const Q = __ZOOM__, b = window.orca, pend = {}; let seq = 0;
 if (b) b.onMessage(m => { const p = m && pend[m.id]; if (p) { delete pend[m.id]; m.ok ? p.res(m.data) : p.rej(new Error(m.error)); } });
 const api = (path, body) => new Promise((res, rej) => { const id = ++seq; pend[id] = {res, rej}; b.postMessage({action: "api", id, path, body}); });
 const st = t => document.getElementById("s").textContent = t;
-function show(d) { if (d && d.data) document.getElementById("i").src = d.data; }
+const img = document.getElementById("i");
+function show(d) { if (d && d.data) img.src = d.data; }
+// Live: echter Videostream von PrintHub; geht der nicht (Kamera ohne Stream, z. B. A1), Einzelbilder alle 3 s
+let streaming = false;
+if (Q.kind === "live" && Q.stream) {
+  streaming = true;
+  img.onerror = () => { if (streaming) { streaming = false; img.onerror = null; load(); } };
+  img.onload = () => { if (streaming) st((Q.title || "") + " · Live-Stream"); };
+  img.src = Q.stream;
+}
 async function load() {
+  if (streaming) return;
   try {
     const d = Q.kind === "ask" ? await api("askphoto", {id: Q.id}) : await api("photo", {printer: Q.printer, kind: Q.kind});
     show(d);
@@ -355,8 +365,8 @@ async function load() {
   } catch (e) { st("Fehler: " + e.message); }
   if (Q.kind === "live") setTimeout(load, 3000);
 }
-if (Q.data) show({data: Q.data});
-load();
+if (!streaming) { if (Q.data) show({data: Q.data}); load(); }
+else st("Stream wird verbunden …");
 </script></body></html>"""
 
 
@@ -372,6 +382,9 @@ class Zoom:
              "title": str(q.get("title") or "")[:80], "data": str(q.get("data") or "")[:3_000_000]}
         if q["kind"] not in ("live", "end", "ask"):
             raise RuntimeError("unbekanntes Bild")
+        if q["kind"] == "live" and q["printer"]:
+            q["stream"] = PRINTHUB + "/api/orca/stream?" + urllib.parse.urlencode(
+                {"printer": q["printer"], "k": hub.key, "t": int(time.time())})
         blob = json.dumps(q, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
         try:
             if cls.window is not None and cls.window.is_open():

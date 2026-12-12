@@ -633,7 +633,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Stellvertreter für OrcaSlicer (/mr/<drucker>/…): Orca kann sich nicht anmelden → im Heimnetz frei
         # (unterwegs/Tailscale: mit dem API-Schlüssel aus den Einstellungen, in Orca beim Drucker eintragen)
         if (path.startswith(("/mr/", "/api/orca/", "/bambu/") + MR_ROOT_PREFIXES) or path in MR_ROOT_EXACT) and (not _is_external(request.client.host if request.client else "")
-                                        or request.headers.get("x-api-key") == store.data.get("orca_key")):
+                                        or request.headers.get("x-api-key") == store.data.get("orca_key")
+                                        or (path == "/api/orca/stream" and request.query_params.get("k") == store.data.get("orca_key"))):
             return await call_next(request)
         if path in OPEN_PATHS or not _needs_pin(request) or request.headers.get("x-printhub-token") == INTERNAL_TOKEN:
             return await call_next(request)
@@ -3313,7 +3314,7 @@ def _orca_preheat_loop():
 
 
 threading.Thread(target=_orca_preheat_loop, daemon=True).start()
-ORCA_PLUGIN_VERSION = "1.6.1"
+ORCA_PLUGIN_VERSION = "1.6.2"
 
 
 async def api_orca(request):
@@ -3330,6 +3331,8 @@ async def api_orca(request):
             return HTMLResponse(html, headers={"ETag": etag})
         if act == "plugin.py":
             return await api_orca_plugin(request)
+        if act == "stream":           # Videostream fürs große Kamerafenster in Orca (<img> kann keinen Header senden)
+            return await api_camera_stream(request)
         body = await request.json() if request.method == "POST" else {}
         if act == "events":
             try:
@@ -5745,7 +5748,7 @@ async def api_camera_webrtc_test(request):
 
 async def api_camera_stream(request):
     """Videostream der Kamera durchreichen (Snapmaker U1/Klipper: wie in Fluidd), damit es auch über VPN geht."""
-    p = printers.get(request.path_params["pid"])
+    p = printers.get(request.path_params.get("pid") or request.query_params.get("printer") or "")
     if not p or not p.camera or not hasattr(p.camera, "stream"):
         return JSONResponse({"error": "Keine Videostream-Kamera"}, status_code=404)
     try:
