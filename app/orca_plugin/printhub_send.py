@@ -514,7 +514,7 @@ def _events_watch():
     time.sleep(8)
     while True:
         try:
-            r = hub.call(f"events?since={last}&wait=25", timeout=40)
+            r = hub.call("events", {"since": last, "wait": 25}, timeout=40)   # feste Adresse (Orca-Freigabe gilt je URL)
         except Exception:
             time.sleep(30)
             continue
@@ -597,9 +597,10 @@ class PrintHubSendPlugin(orca.base):
         # Orca legt die fertige G-Code-Datei im Temp-Ordner ab (jedes Mal neuer Name) → einmal den Ordner freigeben,
         # sonst fragt Orca bei jedem Senden nach (und verweigert das Lesen beim ersten Mal)
         tmp = os.path.join(tempfile.gettempdir(), "*")
-        # Netzwerk nur als Hostname freigeben: eine URL mit Port/Pfad gilt in Orca nur für genau diese Adresse,
-        # dann fragt Orca bei jeder neuen Abfrage (events?since=…) wieder nach
-        host = urllib.parse.urlsplit(PRINTHUB).hostname or PRINTHUB
+        # Netzwerk für den ganzen Tower freigeben: Schema + Host ohne Port/Pfad (mit Port/Pfad gilt die Freigabe in
+        # Orca nur für genau diese URL). Abfragen laufen zusätzlich über feste Adressen (Parameter im Inhalt).
+        u = urllib.parse.urlsplit(PRINTHUB)
+        host = f"{u.scheme or 'http'}://{u.hostname}" if u.hostname else PRINTHUB
         orca.request_permissions(threading=True, network=[host], fs_read=[tmp], fs_readwrite=[tmp])
         orca.register_capability(PrintHubSendStep)
         orca.register_capability(PrintHubDockScript)

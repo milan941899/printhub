@@ -3314,7 +3314,7 @@ def _orca_preheat_loop():
 
 
 threading.Thread(target=_orca_preheat_loop, daemon=True).start()
-ORCA_PLUGIN_VERSION = "1.6.4"
+ORCA_PLUGIN_VERSION = "1.6.5"
 
 
 async def api_orca(request):
@@ -3336,8 +3336,9 @@ async def api_orca(request):
         body = await request.json() if request.method == "POST" else {}
         if act == "events":
             try:
-                since, w = int(request.query_params.get("since") or -1), float(request.query_params.get("wait") or 0)
-            except ValueError:
+                qp = {**request.query_params, **(body if isinstance(body, dict) else {})}
+                since, w = int(qp.get("since", -1)), float(qp.get("wait") or 0)
+            except (ValueError, TypeError):
                 since, w = -1, 0
             return JSONResponse(await run_in_threadpool(_orca_events_poll, since, w))
         if act == "pending":
