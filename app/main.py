@@ -3314,7 +3314,7 @@ def _orca_preheat_loop():
 
 
 threading.Thread(target=_orca_preheat_loop, daemon=True).start()
-ORCA_PLUGIN_VERSION = "1.6.2"
+ORCA_PLUGIN_VERSION = "1.6.3"
 
 
 async def api_orca(request):

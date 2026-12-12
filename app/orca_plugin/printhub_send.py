@@ -538,6 +538,9 @@ class PrintHubSendPlugin(orca.base):
         # Orca legt die fertige G-Code-Datei im Temp-Ordner ab (jedes Mal neuer Name) → einmal den Ordner freigeben,
         # sonst fragt Orca bei jedem Senden nach (und verweigert das Lesen beim ersten Mal)
         tmp = os.path.join(tempfile.gettempdir(), "*")
-        orca.request_permissions(threading=True, network=[PRINTHUB], fs_read=[tmp], fs_readwrite=[tmp])
+        # Netzwerk nur als Hostname freigeben: eine URL mit Port/Pfad gilt in Orca nur für genau diese Adresse,
+        # dann fragt Orca bei jeder neuen Abfrage (events?since=…) wieder nach
+        host = urllib.parse.urlsplit(PRINTHUB).hostname or PRINTHUB
+        orca.request_permissions(threading=True, network=[host], fs_read=[tmp], fs_readwrite=[tmp])
         orca.register_capability(PrintHubSendStep)
         orca.register_capability(PrintHubDockScript)
