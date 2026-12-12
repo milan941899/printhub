@@ -21,12 +21,27 @@ BIG = 1_000_000          # ab dieser Größe wird stückweise an den Drucker ges
 CHUNK = 256 * 1024
 
 
+class _Stream:
+    """Datenstrom mit bekannter Länge: requests schickt dann Content-Length statt „Transfer-Encoding: chunked“
+    (beides zusammen lehnt Moonraker/Tornado mit HTTP 400 ab)."""
+    def __init__(self, gen, length):
+        self.gen, self.length = gen, length
+
+    def __iter__(self):
+        return self.gen
+
+    def __len__(self):
+        return self.length
+
+
 def _chunks(data, sent):
-    mv = memoryview(data)
-    for i in range(0, len(mv), CHUNK):
-        part = mv[i:i + CHUNK]
-        sent[0] = i + len(part)
-        yield bytes(part)
+    def gen():
+        mv = memoryview(data)
+        for i in range(0, len(mv), CHUNK):
+            part = mv[i:i + CHUNK]
+            sent[0] = i + len(part)
+            yield bytes(part)
+    return _Stream(gen(), len(data))
 
 
 def _multipart(fn, f, size):
@@ -46,7 +61,8 @@ def _multipart(fn, f, size):
                 break
             yield c
         yield tail
-    return f"multipart/form-data; boundary={b}", len(head) + size + len(tail), gen()
+    n = len(head) + size + len(tail)
+    return f"multipart/form-data; boundary={b}", n, _Stream(gen(), n)
 
 
 class _Counting:
@@ -133,7 +149,7 @@ class OrcaProxy:
         else:
             # Große Datei (Orca-Upload) stückweise senden: der Timeout gilt dann je Stück statt für die ganze Datei –
             # ein langsames WLAN am Drucker bricht so nicht mehr nach 300 s ab. Danach rechnet Moonraker noch (Metadaten).
-            h["Content-Length"] = str(len(body))
+            h.pop("Content-Length", None)
             t0, sent = time.time(), [0]
             mb = len(body) / 1e6
             log.info("[%s] Orca-Upload %.1f MB → %s …", p.id, mb, p.name)
@@ -363,8 +379,8 @@ class OrcaProxy:
             # Multipart als Datenstrom (Timeout je Stück, nicht für die ganze Datei)
             enc = _multipart(fn, cf, size)
             try:
-                r = requests.post(p.base + "/server/files/upload", headers={**p.headers, "Content-Type": enc[0],
-                                  "Content-Length": str(enc[1])}, data=enc[2], timeout=(5, 600))
+                r = requests.post(p.base + "/server/files/upload", headers={**p.headers, "Content-Type": enc[0]},
+                                  data=enc[2], timeout=(5, 600))
             except Exception as e:
                 log.warning("[%s] Zustellen von %s abgebrochen nach %.0f s (%.1f von %.1f MB): %s",
                             p.id, fn, time.time() - t0, cf.n / 1e6, size / 1e6, e)
