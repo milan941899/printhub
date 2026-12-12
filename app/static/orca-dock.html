@@ -146,10 +146,20 @@ function bind() {
   document.querySelectorAll("[data-q]").forEach(b => b.onclick = async () => {
     try { const r = await api("queue", {id: b.dataset.q, action: b.dataset.qa}); toast(r.message || "OK"); poll(); } catch (e) { toast(e.message); }
   });
-  document.querySelectorAll("[data-cam]").forEach(b => b.onclick = () => big(api("photo", {printer: b.dataset.cam, kind: "live"})));
-  document.querySelectorAll("[data-end]").forEach(b => b.onclick = () => big(api("photo", {printer: b.dataset.end, kind: "end"})));
-  document.querySelectorAll("[data-askph]").forEach(b => b.onclick = () => big(api("askphoto", {id: b.dataset.askph})));
-  document.querySelectorAll("img.cam").forEach(i => i.onclick = () => { if (i.src) { $("big").querySelector("img").src = i.src; $("big").style.display = "flex"; } });
+  const pname = id => (S.printers.find(p => p.id === id) || {}).name || "";
+  document.querySelectorAll("[data-cam]").forEach(b => b.onclick = () => zoom({kind: "live", printer: b.dataset.cam, title: pname(b.dataset.cam)},
+    () => api("photo", {printer: b.dataset.cam, kind: "live"})));
+  document.querySelectorAll("[data-end]").forEach(b => b.onclick = () => zoom({kind: "end", printer: b.dataset.end, title: pname(b.dataset.end) + " – Endfoto"},
+    () => api("photo", {printer: b.dataset.end, kind: "end"})));
+  document.querySelectorAll("[data-askph]").forEach(b => b.onclick = () => zoom({kind: "ask", id: b.dataset.askph, title: "Platte"},
+    () => api("askphoto", {id: b.dataset.askph})));
+  document.querySelectorAll("img.cam").forEach(i => i.onclick = () => zoom({kind: "live", printer: i.dataset.p, title: pname(i.dataset.p), data: i.src},
+    async () => ({data: i.src})));
+}
+// Groß im eigenen Orca-Fenster (Plugin ab 1.6.1); älteres Plugin: im Seitenleisten-Overlay
+async function zoom(q, fallback) {
+  try { await api("zoom", q); return; } catch (e) {}
+  big(fallback());
 }
 async function big(pr) { try { const r = await pr; $("big").querySelector("img").src = r.data; $("big").style.display = "flex"; } catch (e) { toast(e.message); } }
 $("big").onclick = () => $("big").style.display = "none";

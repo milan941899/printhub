@@ -319,15 +319,90 @@ class Dock:
     def _api(cls, m):
         path = str(m.get("path") or "")
         try:
-            if path not in ("status", "control", "queue", "photo", "askphoto"):
+            if path == "zoom":
+                Zoom.show(cls.hub, m.get("body") or {})
+                data = {"ok": True}
+            elif path not in ("status", "control", "queue", "photo", "askphoto"):
                 raise RuntimeError("unbekannte Aktion")
-            data = cls.hub.call(path, m.get("body") or {}, timeout=15)
+            else:
+                data = cls.hub.call(path, m.get("body") or {}, timeout=15)
             msg = {"kind": "api", "id": m.get("id"), "ok": True, "data": data}
         except Exception as e:
             msg = {"kind": "api", "id": m.get("id"), "ok": False, "error": str(e)}
         try:
             if cls.panel is not None:
                 cls.panel.post(msg)
+        except Exception:
+            pass
+
+
+ZOOM_HTML = """<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;background:#0b0f12;color:#cbd5e1;font:13px system-ui,sans-serif;overflow:hidden}
+#w{position:absolute;inset:0 0 26px 0;display:flex;align-items:center;justify-content:center}
+img{max-width:100%;max-height:100%;object-fit:contain}
+#s{position:absolute;left:0;right:0;bottom:0;height:26px;line-height:26px;padding:0 10px;font-size:12px;color:#94a3b8}
+</style></head><body><div id="w"><img id="i" alt=""></div><div id="s">lädt …</div><script>
+const Q = __ZOOM__, b = window.orca, pend = {}; let seq = 0;
+if (b) b.onMessage(m => { const p = m && pend[m.id]; if (p) { delete pend[m.id]; m.ok ? p.res(m.data) : p.rej(new Error(m.error)); } });
+const api = (path, body) => new Promise((res, rej) => { const id = ++seq; pend[id] = {res, rej}; b.postMessage({action: "api", id, path, body}); });
+const st = t => document.getElementById("s").textContent = t;
+function show(d) { if (d && d.data) document.getElementById("i").src = d.data; }
+async function load() {
+  try {
+    const d = Q.kind === "ask" ? await api("askphoto", {id: Q.id}) : await api("photo", {printer: Q.printer, kind: Q.kind});
+    show(d);
+    st((Q.title || "") + " · " + (Q.kind === "live" ? "live, alle 3 s · " + new Date().toLocaleTimeString("de-DE") : "Foto"));
+  } catch (e) { st("Fehler: " + e.message); }
+  if (Q.kind === "live") setTimeout(load, 3000);
+}
+if (Q.data) show({data: Q.data});
+load();
+</script></body></html>"""
+
+
+class Zoom:
+    """Kamerabild groß in einem eigenen Fenster (Seitenleiste ist zu schmal); live: alle 3 s neu."""
+    window = None
+    hub = None
+
+    @classmethod
+    def show(cls, hub, q):
+        cls.hub = hub
+        q = {"kind": str(q.get("kind") or "live"), "printer": str(q.get("printer") or ""), "id": str(q.get("id") or ""),
+             "title": str(q.get("title") or "")[:80], "data": str(q.get("data") or "")[:3_000_000]}
+        if q["kind"] not in ("live", "end", "ask"):
+            raise RuntimeError("unbekanntes Bild")
+        blob = json.dumps(q, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+        try:
+            if cls.window is not None and cls.window.is_open():
+                cls.window.close()
+        except Exception:
+            pass
+        cls.window = orca.host.ui.create_window(html=ZOOM_HTML.replace("__ZOOM__", blob),
+                                                title="PrintHub – " + (q["title"] or "Kamera"), width=1024, height=800,
+                                                on_message=cls.on_message, on_close=cls.on_close)
+
+    @classmethod
+    def on_close(cls):
+        cls.window = None
+
+    @classmethod
+    def on_message(cls, m):
+        if isinstance(m, dict) and m.get("action") == "api":
+            threading.Thread(target=cls._api, args=(m,), daemon=True).start()
+
+    @classmethod
+    def _api(cls, m):
+        path = str(m.get("path") or "")
+        try:
+            if path not in ("photo", "askphoto"):
+                raise RuntimeError("unbekannte Aktion")
+            msg = {"kind": "api", "id": m.get("id"), "ok": True, "data": cls.hub.call(path, m.get("body") or {}, timeout=15)}
+        except Exception as e:
+            msg = {"kind": "api", "id": m.get("id"), "ok": False, "error": str(e)}
+        try:
+            if cls.window is not None:
+                cls.window.post(msg)
         except Exception:
             pass
 
