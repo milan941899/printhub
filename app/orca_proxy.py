@@ -17,6 +17,47 @@ import time
 import requests
 
 log = logging.getLogger("printhub.orca")
+BIG = 1_000_000          # ab dieser Größe wird stückweise an den Drucker gesendet
+CHUNK = 256 * 1024
+
+
+def _chunks(data, sent):
+    mv = memoryview(data)
+    for i in range(0, len(mv), CHUNK):
+        part = mv[i:i + CHUNK]
+        sent[0] = i + len(part)
+        yield bytes(part)
+
+
+def _multipart(fn, f, size):
+    """(Content-Type, Länge, Datenstrom) für ein Moonraker-Upload (root=gcodes + Datei) ohne alles in den Speicher zu laden."""
+    b = "----printhub" + os.urandom(8).hex()
+    safe = fn.replace('"', "_").replace("\r", "").replace("\n", "")
+    head = (f"--{b}\r\nContent-Disposition: form-data; name=\"root\"\r\n\r\ngcodes\r\n"
+            f"--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\n"
+            f"Content-Type: application/octet-stream\r\n\r\n").encode()
+    tail = f"\r\n--{b}--\r\n".encode()
+
+    def gen():
+        yield head
+        while True:
+            c = f.read(CHUNK)
+            if not c:
+                break
+            yield c
+        yield tail
+    return f"multipart/form-data; boundary={b}", len(head) + size + len(tail), gen()
+
+
+class _Counting:
+    """Datei-Hülle, die mitzählt, wie viel schon gelesen (= gesendet) wurde."""
+    def __init__(self, f):
+        self.f, self.n = f, 0
+
+    def read(self, n=-1):
+        b = self.f.read(CHUNK if n is None or n < 0 or n > CHUNK else n)
+        self.n += len(b)
+        return b
 
 HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
        "proxy-authorization", "proxy-authenticate", "accept-encoding", "cookie"}
@@ -86,7 +127,24 @@ class OrcaProxy:
         h = {k: v for k, v in headers.items() if k.lower() not in HOP and k.lower() != "x-api-key"}   # PrintHub-Schlüssel nicht weiterreichen
         h.update(p.headers)
         url = p.base + "/" + path.lstrip("/") + (("?" + query) if query else "")
-        r = requests.request(method, url, headers=h, data=body, timeout=(5, 300), allow_redirects=False)
+        big = body and len(body) > BIG
+        if not big:
+            r = requests.request(method, url, headers=h, data=body, timeout=(5, 300), allow_redirects=False)
+        else:
+            # Große Datei (Orca-Upload) stückweise senden: der Timeout gilt dann je Stück statt für die ganze Datei –
+            # ein langsames WLAN am Drucker bricht so nicht mehr nach 300 s ab. Danach rechnet Moonraker noch (Metadaten).
+            h["Content-Length"] = str(len(body))
+            t0, sent = time.time(), [0]
+            mb = len(body) / 1e6
+            log.info("[%s] Orca-Upload %.1f MB → %s …", p.id, mb, p.name)
+            try:
+                r = requests.request(method, url, headers=h, data=_chunks(body, sent), timeout=(5, 600), allow_redirects=False)
+            except Exception as e:
+                log.warning("[%s] Orca-Upload abgebrochen nach %.0f s (%.1f von %.1f MB gesendet): %s",
+                            p.id, time.time() - t0, sent[0] / 1e6, mb, e)
+                raise
+            log.info("[%s] Orca-Upload %.1f MB in %.0f s (%.1f MB/s) – Antwort %s", p.id, mb, time.time() - t0,
+                     mb / max(time.time() - t0, 0.1), r.status_code)
         out = {k: v for k, v in r.headers.items() if k.lower() not in HOP | {"content-encoding"}}
         return r.status_code, out, r.content
 
@@ -299,10 +357,20 @@ class OrcaProxy:
 
     def _upload(self, p, fn, path, start):
         self._state(p, fn, "⬆ wird auf den Drucker geladen …")
+        size, t0 = os.path.getsize(path), time.time()
         with open(path, "rb") as f:
-            r = requests.post(p.base + "/server/files/upload", headers=p.headers,
-                              files={"file": (fn, f, "application/octet-stream")}, data={"root": "gcodes"}, timeout=300)
+            cf = _Counting(f)
+            # Multipart als Datenstrom (Timeout je Stück, nicht für die ganze Datei)
+            enc = _multipart(fn, cf, size)
+            try:
+                r = requests.post(p.base + "/server/files/upload", headers={**p.headers, "Content-Type": enc[0],
+                                  "Content-Length": str(enc[1])}, data=enc[2], timeout=(5, 600))
+            except Exception as e:
+                log.warning("[%s] Zustellen von %s abgebrochen nach %.0f s (%.1f von %.1f MB): %s",
+                            p.id, fn, time.time() - t0, cf.n / 1e6, size / 1e6, e)
+                raise
         r.raise_for_status()
+        log.info("[%s] %s zugestellt: %.1f MB in %.0f s", p.id, fn, size / 1e6, time.time() - t0)
         self._state(p, fn, None)
         log.info("[%s] Orca-Datei hochgeladen: %s", p.id, fn)
         if (p.id, fn) in self.want_start:

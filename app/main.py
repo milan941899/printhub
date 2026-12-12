@@ -2709,6 +2709,7 @@ async def _mr_handle(request, pid, path):
         try:
             status, hdrs, content = await run_in_threadpool(orca.forward, p, request.method, path, q, dict(request.headers), body)
         except Exception as e:
+            log.warning("[%s] Orca → %s %s: %s antwortet nicht: %s", p.id, request.method, path, p.name, e)
             return JSONResponse({"error": {"code": 502, "message": f"{p.name} antwortet nicht: {e}"}}, status_code=502)
         if request.method == "POST" and path.strip("/") in ("server/files/upload", "api/files/local") and status < 300:
             # im Sendefenster geplant → gleich in die Warteschlange (auch bei „nur hochladen“)
