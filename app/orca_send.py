@@ -565,6 +565,12 @@ class OrcaSend:
         for k in [k for k, v in jobs.items() if now - v.get("t", 0) > 7 * 86400]:
             jobs.pop(k, None)
         pid = body.get("printer") or ""
+        need = {}                     # Kopf → Gramm (für die Prüfung kurz vor einem geplanten Start)
+        for x in ((body.get("prefs") or {}).get("_need") or [])[:16]:
+            try:
+                need[str(int(x["head"]))] = round(need.get(str(int(x["head"])), 0) + float(x["grams"] or 0), 1)
+            except (TypeError, ValueError, KeyError):
+                pass
         prefs = clean_prefs(body.get("prefs"))
         mapping = {}
         for k, v in (body.get("mapping") or {}).items():
@@ -586,7 +592,7 @@ class OrcaSend:
         if plan["mode"] not in ("now", "after") and self.plan_preview:
             self.plan_preview({"plan": plan, "seconds": secs})          # wirft bei ungültiger Zeit
         jobs[fn] = {"t": now, "printer": pid, "prefs": prefs, "mapping": mapping, "plan": plan, "seconds": secs,
-                    "warnings": body.get("warnings") or []}
+                    "warnings": body.get("warnings") or [], "need": need}
         if pid:
             self.store.data.setdefault("orca_prefs", {})[pid] = prefs
         with self.store.lock:

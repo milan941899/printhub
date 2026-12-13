@@ -5994,6 +5994,54 @@ async def api_camera_stream(request):
 
 
 @contextlib.asynccontextmanager
+def _plan_supply_loop():
+    """Kurz vor einem geplanten Start (≤ 45 min) prüfen, ob die Rollen in den Köpfen noch reichen – sie können seit dem
+    Senden gewechselt oder durch andere Drucke leerer geworden sein. Einmal je Auftrag melden."""
+    while True:
+        time.sleep(300)
+        try:
+            jobs = store.data.get("orca_jobs") or {}
+            pl = _plans()
+            spools = None
+            for fn, job in list(jobs.items()):
+                qid, need = job.get("queued"), job.get("need") or {}
+                if not qid or not need or job.get("need_warned") or qid not in pl:
+                    continue
+                try:
+                    when = _dt.strptime(pl[qid]["when"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=_tz.utc).timestamp()
+                except Exception:
+                    continue
+                if not 0 < when - time.time() <= 45 * 60:
+                    continue
+                p = printers.get(qid.split(":")[0])
+                if not p:
+                    continue
+                spools = spools if spools is not None else _spool_map()[0]
+                if not spools:
+                    break
+                res = float(settings.get("short_reserve_g") or 10)
+                short = []
+                for h, g in need.items():
+                    sid = store.get_slot(p.id, f"T{h}")
+                    sp = spools.get(sid) if sid else None
+                    rest = (sp or {}).get("remaining_weight")
+                    if sp is None:
+                        short.append(f"Kopf {int(h) + 1}: braucht {g:.0f} g – keine Rolle zugewiesen")
+                    elif rest is not None and rest < g + res:
+                        short.append(f"Kopf {int(h) + 1}: braucht {g:.0f} g, Rolle #{sid} hat nur noch {rest:.0f} g")
+                job["need_warned"] = True
+                with store.lock:
+                    store._save()
+                if short:
+                    start = _dt.fromtimestamp(when).strftime("%H:%M")
+                    log.warning("[%s] Geplanter Start %s „%s“: Filament knapp – %s", p.id, start, fn, "; ".join(short))
+                    notifier.send("error", f"{p.name}: Filament reicht nicht für den Start um {start} ⚠",
+                                  f"„{os.path.basename(fn)}“\n" + "\n".join(short)
+                                  + "\nRolle tauschen oder den Auftrag verschieben.", "warning", "high")
+        except Exception as e:
+            log.debug("Prüfung vor geplantem Start: %s", e)
+
+
 async def lifespan(app):
     for p in printers.values():
         if p.shelly:
@@ -6010,6 +6058,7 @@ async def lifespan(app):
     threading.Thread(target=autobackup.loop, daemon=True).start()
     threading.Thread(target=telegram.loop, daemon=True).start()
     threading.Thread(target=power.loop, daemon=True).start()
+    threading.Thread(target=_plan_supply_loop, daemon=True).start()
     kguard.start()
     # neue Meldung „fw_update“ einmalig auch bei bestehenden Einstellungen einschalten
     if not store.data.get("fw_event_added"):

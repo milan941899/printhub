@@ -551,7 +551,9 @@ $("automap").onclick = () => { MAP = Object.assign({}, MAP, D.auto_mapping || {}
 $("send").onclick = () => {
   const warnings = D ? D.job.filaments.filter(f => f.used && !["ok", "unknown"].includes(f.status)).map(f => `${hl(f)}: ${problem(f)}`) : [];
   if (!PLAN_OK) return toast("Startzeit prüfen");
-  if (bridge) { busy(true); bridge.postMessage({action: "send", prefs: prefs(), mapping: MAP, warnings, printer: D && D.printer.id,
+  // Bedarf je Kopf mitschicken (steckt in prefs, das reicht jedes Plugin durch) – PrintHub prüft vor geplanten Starts
+  const need = D ? D.job.filaments.filter(f => f.used && f.head != null).map(f => ({head: f.head, grams: f.grams})) : [];
+  if (bridge) { busy(true); bridge.postMessage({action: "send", prefs: Object.assign(prefs(), {_need: need}), mapping: MAP, warnings, printer: D && D.printer.id,
                                                 plan: PLAN, seconds: D ? D.job.seconds || 0 : 0}); }
   else toast("Vorschau – in Orca würde jetzt gesendet");
 };
