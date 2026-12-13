@@ -61,6 +61,11 @@ def read_job(path, plate=1):
 WASTE_HOOK = None        # aus main: (Dateiname, G-Code) → Abfall im Hintergrund auswerten
 
 
+def _norm(n):
+    n = re.sub(r"\.(gcode\.)?3mf$|\.gcode$", "", str(n or ""), flags=re.I)
+    return re.sub(r"[^a-z0-9äöüß]+", "", n.lower())
+
+
 class BambuInbox:
     def __init__(self, orca_send, printers, store, bambuddy, data_dir):
         self.os, self.printers, self.store, self.bb = orca_send, printers, store, bambuddy
@@ -221,6 +226,11 @@ class BambuInbox:
                  f", Start {when}" if when else "")
         if body.get("printer"):
             self.store.data.setdefault("orca_prefs", {})[p.id] = prefs
+        # für „Nochmal drucken“: dieselbe Bambuddy-Datei mit denselben Optionen (AMS, Leveling …)
+        last = self.store.data.setdefault("bambu_last", {})
+        last[_norm(e["fn"])] = {**{k: v for k, v in q.items() if k != "scheduled_time"}, "t": time.time(), "fn": e["fn"]}
+        for k in sorted(last, key=lambda k: last[k].get("t", 0))[:-200]:
+            last.pop(k, None)
         self._pending().pop(tok, None)
         self.claims.pop(tok, None)
         try:

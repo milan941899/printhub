@@ -2086,10 +2086,23 @@ def _reprint_klipper(p, e, by):
         raise RuntimeError(f"{p.name} ist aus oder nicht erreichbar – erst einschalten, dann nochmal")
     if not p.file_meta(fn):
         raise LookupError(f"„{fn}“ liegt nicht mehr auf dem {p.name} – in Orca nochmal hochladen")
+    oj = _orca_job(fn)
+    if oj:                        # gleiche Optionen wie beim letzten Mal – aber ohne die alte Planung
+        oj.update(plan={"mode": "now", "time": ""}, t=time.time())
+        for k in ("queued", "queued_busy", "need_warned"):
+            oj.pop(k, None)
+        with store.lock:
+            store._save()
     p.queue_add([fn])
-    _qlog(0, fn, f"nochmal gedruckt aus dem Verlauf ({by})")
-    log.info("Nochmal drucken: %s → Warteschlange %s (%s)", fn, p.name, by)
-    return f"„{fn}“ liegt wieder in der Warteschlange von {p.name} ✓ – der Druckwächter startet ihn"
+    _qlog(0, fn, f"nochmal gedruckt aus dem Verlauf ({by})" + (" – gleiche Optionen" if oj else ""))
+    log.info("Nochmal drucken: %s → Warteschlange %s (%s)%s", fn, p.name, by, " mit gespeicherten Optionen" if oj else "")
+    opt = ""
+    if oj:
+        pr = oj.get("prefs") or {}
+        bits = [t for k, t in (("leveling", "Bettvermessung"), ("flow", "Flusskalibrierung"), ("timelapse", "Zeitraffer"),
+                               ("noodle", "Spaghetti-Erkennung")) if pr.get(k)]
+        opt = " mit denselben Einstellungen wie beim letzten Mal (Köpfe" + (", " + ", ".join(bits) if bits else "") + ")"
+    return f"„{fn}“ liegt wieder in der Warteschlange von {p.name} ✓{opt} – der Druckwächter startet ihn"
 
 
 def _reprint(hid, by="PrintHub"):
@@ -2105,6 +2118,20 @@ def _reprint(hid, by="PrintHub"):
     want = _norm_name(e.get("job"))
     if not want:
         raise ValueError("Druck hat keinen Namen")
+    last = store.data.get("bambu_last") or {}
+    lk = want if want in last else next((k for k in last if min(len(k), len(want)) >= 6 and (want in k or k in want)), None)
+    if lk:                        # aus Orca über PrintHub gesendet → dieselbe Datei mit denselben Optionen
+        q = {**{k: v for k, v in last[lk].items() if k not in ("t", "fn")}, "manual_start": True}
+        try:
+            item = bambuddy.queue_add(q)
+            _qlog(item.get("id") or 0, e.get("job") or "", f"nochmal gedruckt aus dem Verlauf ({by}) – gleiche Optionen")
+            log.info("Nochmal drucken: %s → Bambuddy-Datei %s, Auftrag %s (%s)", e.get("job"), q.get("library_file_id"),
+                     item.get("id"), by)
+            hint = "" if nachtruhe.running() else " – Druckwächter läuft nicht, bitte in Bambuddy starten"
+            return (f"„{e.get('job')}“ liegt wieder in der Warteschlange ✓ mit denselben Einstellungen (AMS-Zuordnung, "
+                    f"Bettvermessung {q.get('bed_levelling', '?')}){hint}")
+        except Exception as ex:
+            log.info("Nochmal drucken über gespeicherte Bambuddy-Datei ging nicht (%s) – suche im Archiv", ex)
     cands = []
     for a in bambuddy.archives(300):
         names = {_norm_name(a.get("print_name")), _norm_name(a.get("filename")), _norm_name(a.get("subtask_name"))}

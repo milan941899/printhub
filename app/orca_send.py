@@ -562,7 +562,7 @@ class OrcaSend:
             raise ValueError("Dateiname fehlt")
         jobs = self.store.data.setdefault("orca_jobs", {})
         now = time.time()
-        for k in [k for k, v in jobs.items() if now - v.get("t", 0) > 7 * 86400]:
+        for k in [k for k, v in jobs.items() if now - v.get("t", 0) > 90 * 86400]:   # für „Nochmal drucken“ lange merken
             jobs.pop(k, None)
         pid = body.get("printer") or ""
         need = {}                     # Kopf → Gramm (für die Prüfung kurz vor einem geplanten Start)
