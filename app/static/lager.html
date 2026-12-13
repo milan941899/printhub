@@ -356,6 +356,8 @@
       <div class="field" id="f-countbox"><span class="lab">Gleich Rollen anlegen</span><input id="f-count" type="number" min="0" max="50" value="0"></div>
       <div class="field shopfeat" id="f-minbox"><span class="lab">Mindestbestand (volle Rollen)</span><input id="f-min" type="number" min="0" max="99" inputmode="numeric" title="Darunter wird „nachkaufen“ angezeigt"></div>
       <div class="field" id="f-lotbox"><span class="lab">Charge (optional)</span><input id="f-lot" placeholder="z. B. 04260702AJ" autocomplete="off"></div>
+      <div class="field" id="f-orcabox" style="grid-column:1/-1;display:none"><span class="lab">Orca-Profil beim Filament-Sync (U1)</span>
+        <select id="f-orca"></select><div id="f-orcahint" class="muted small" style="margin-top:3px"></div></div>
       <div class="field" id="f-codes" style="grid-column:1/-1;display:none"></div>
     </div>
     <div id="f-afterbox">
@@ -1962,6 +1964,29 @@ function openFil(fid, tplId) {
   $("f-min").value = f ? (f.min || 0) : 0; $("f-min").dataset.was = f ? (f.min || 0) : 0;
   $("m-fil").classList.add("open"); $("f-name").focus();
   if (tplId) applyTpl(D.filaments.find(x => x.id === tplId), true);
+  loadOrca(f ? f.id : null);
+}
+// Orca-Profil je Sorte: PrintHub formt den Filament-Sync so, dass Orca dieses Profil wählt
+async function loadOrca(fid) {
+  const box = $("f-orcabox"); box.style.display = "none"; $("f-orca").dataset.was = ""; $("f-orca").dataset.fid = fid || "";
+  if (!fid) return;
+  let r; try { r = await api("/api/lager/orca?filament_id=" + fid); } catch { return; }
+  if (!r.known) return;
+  box.style.display = "";
+  $("f-orca").innerHTML = `<option value="">Automatisch${r.auto ? " – " + esc(r.auto) : " (kein passendes Profil)"}</option>`
+    + r.options.map(o => `<option value="${esc(o.name)}">${o.sys ? "" : "★ "}${esc(o.name)}${o.usable ? "" : " (in Orca so nicht wählbar)"}</option>`).join("");
+  $("f-orca").value = r.chosen || ""; $("f-orca").dataset.was = r.chosen || "";
+  orcaHint(r.check);
+  $("f-orca").onchange = async () => {
+    try { const x = await api("/api/lager/orca", "PUT", {filament_id: +fid, profile: $("f-orca").value});
+      $("f-orca").dataset.was = $("f-orca").value; orcaHint(x.check); } catch (e) {}
+  };
+}
+function orcaHint(c) {
+  const h = $("f-orcahint");
+  if (!c) { h.textContent = ""; return; }
+  h.innerHTML = c.ok ? `✓ Beim Synchronisieren nimmt Orca „${esc(c.target)}“`
+    : `<span style="color:var(--warn,#d97706)">⚠ ${esc(c.hint || "")}</span>`;
 }
 // Werte einer vorhandenen Sorte übernehmen (A: automatisch bei Hersteller+Material, B: ⧉ Ähnliche Sorte)
 function applyTpl(t, all) {

@@ -270,6 +270,68 @@ def _bambu_watch():
                 pass
 
 
+def _first(v):
+    """Erster Wert einer Orca-Einstellung (Listen wie filament_vendor = ["JAYO"] oder als Text)."""
+    if isinstance(v, (list, tuple)):
+        v = v[0] if v else ""
+    v = str(v or "").strip()
+    if ";" in v:
+        v = v.split(";")[0]
+    return v.strip().strip('"').strip()
+
+
+class Presets:
+    """Filamentprofile (nur lesend) an PrintHub melden – damit PrintHub beim Filament-Sync des U1 die Antwort so
+    formt, dass Orca das gewünschte Profil wählt. Läuft im Orca-Hauptthread (Aufruf aus on_message), höchstens alle
+    2 Minuten, gesendet wird nur bei Änderungen."""
+    last_t = 0.0
+    last_sig = None
+
+    @classmethod
+    def collect(cls):
+        b = orca.host.preset_bundle()
+        fils = b.filaments
+        out = []
+        for name in fils.preset_names():
+            p = fils.find_preset(name)
+            if p is None or p.is_default or not p.is_compatible:
+                continue
+            try:
+                inh = _first(p.config_value("inherits"))
+            except Exception:
+                inh = ""
+            out.append({"name": p.name, "sys": bool(p.is_system), "vis": bool(p.is_visible), "comp": True,
+                        "base": bool(p.is_system) or not inh,
+                        "vendor": _first(p.config_value("filament_vendor")), "type": _first(p.config_value("filament_type")),
+                        "color": _first(p.config_value("default_filament_colour"))})
+        pr = b.printers.selected_preset()
+        cv = lambda k: _first(pr.config_value(k)) if pr is not None else ""
+        return {"printer": pr.name if pr is not None else "", "host": cv("print_host"), "host_type": cv("host_type"),
+                "presets": out}
+
+    @classmethod
+    def maybe_send(cls, hub, force=False):
+        if not force and time.time() - cls.last_t < 120:
+            return
+        cls.last_t = time.time()
+        try:
+            data = cls.collect()
+        except Exception:
+            return
+        sig = json.dumps(data, sort_keys=True)
+        if sig == cls.last_sig and not force:
+            return
+        cls.last_sig = sig
+        threading.Thread(target=lambda: _try(lambda: hub.call("presets", data, timeout=15)), daemon=True).start()
+
+
+def _try(f):
+    try:
+        f()
+    except Exception:
+        pass
+
+
 class Dock:
     """Seitenleiste „PrintHub“ in Orca: Live-Stand der Drucker, Warteschlange, Pause/Abbrechen."""
     panel = None
@@ -314,11 +376,16 @@ class Dock:
     @classmethod
     def on_message(cls, m):
         if isinstance(m, dict) and m.get("action") == "api":
+            if cls.hub is not None:
+                Presets.maybe_send(cls.hub, force=m.get("path") == "presets")
             threading.Thread(target=cls._api, args=(m,), daemon=True).start()
 
     @classmethod
     def _api(cls, m):
         path = str(m.get("path") or "")
+        if path == "presets":                  # „Profile prüfen“: Liste ist gerade frisch gesendet
+            time.sleep(1.5)
+            path, m = "status", {**m, "path": "status"}
         try:
             if path == "zoom":
                 Zoom.show(cls.hub, m.get("body") or {})

@@ -42,6 +42,8 @@ from . import labelprint
 from . import aiscan          # KI-Etiketterkennung (Google Gemini, optional)
 from .orca_proxy import OrcaProxy
 from .orca_send import OrcaSend
+from . import orca_profiles
+from .orca_profiles import OrcaProfiles
 from .orca_bambu import BambuInbox
 from concurrent.futures import ThreadPoolExecutor as _TPE
 _AI_POOL = _TPE(max_workers=2)
@@ -66,7 +68,7 @@ class _QuietAccess(logging.Filter):
     """Blendet die ständigen Abfragen der Oberfläche im Log aus – übrig bleibt das Wichtige."""
     NOISE = ("GET /api/state", "GET /api/spools", "camera.jpg", "GET /static/", "GET /media/",
              "GET /api/history", "GET /api/settings", "GET /api/profiles", "GET / ", "GET /verlauf", "GET /einstellungen",
-             "GET /api/lager", "GET /lager", "GET /api/qr.svg", "GET /api/lager/external", "/temps", "/energy", "GET /api/stats",
+             "GET /api/lager", "GET /lager", "GET /api/lager/orca", "GET /api/qr.svg", "GET /api/lager/external", "/temps", "/energy", "GET /api/stats",
              "GET /api/services", "GET /api/queue", "GET /api/bambuddy/thumb", "GET /api/maintenance", "GET /statistik", "GET /api/statistics", "GET /api/nachtruhe",
              "GET /api/progress", "GET /sw.js", "GET /manifest.webmanifest")
 
@@ -2579,6 +2581,31 @@ async def api_lager_delete(request):
     return JSONResponse({"ok": True, "deleted": done, "skipped": skipped})
 
 
+def _lager_orca(fid):
+    """Orca-Profile zur Auswahl bei einer Sorte (aus der Liste, die das Plugin gemeldet hat)."""
+    p = next((x for x in printers.values() if x.type == "moonraker"), None)
+    presets = oprof.presets_for(p) if p else []
+    f = next((x for x in spoolman._get("/filament") if x["id"] == int(fid)), None) if fid else None
+    if not presets or not f:
+        return {"options": [], "chosen": oprof.chosen(fid) if fid else "", "known": bool(presets)}
+    col = (f.get("color_hex") or "").lstrip("#")
+    fil = {"id": f["id"], "vendor": (f.get("vendor") or {}).get("name", ""), "material": f.get("material") or "",
+           "color": ("#" + col[:6]) if col else ""}
+    ch = oprof.chosen(fid)
+    opts = [{"name": x["name"], "sys": x["sys"], "usable": orca_profiles.usable(x)} for x in orca_profiles.candidates(presets, fil["material"])]
+    auto = orca_profiles.target(presets, fil)
+    return {"options": opts, "chosen": ch, "known": True, "auto": auto["name"] if auto else "",
+            "check": orca_profiles.check(presets, fil, ch)}
+
+
+async def api_lager_orca(request):
+    if request.method == "PUT":
+        b = await request.json()
+        await run_in_threadpool(oprof.set_chosen, int(b["filament_id"]), b.get("profile") or "")
+        return JSONResponse(await run_in_threadpool(_lager_orca, int(b["filament_id"])))
+    return JSONResponse(await run_in_threadpool(_lager_orca, int(request.query_params.get("filament_id") or 0)))
+
+
 async def api_lager_min(request):
     b = await request.json()
     with store.lock:
@@ -2712,6 +2739,14 @@ async def _mr_handle(request, pid, path):
         except Exception as e:
             log.warning("[%s] Orca → %s %s: %s antwortet nicht: %s", p.id, request.method, path, p.name, e)
             return JSONResponse({"error": {"code": 502, "message": f"{p.name} antwortet nicht: {e}"}}, status_code=502)
+        if request.method == "GET" and path.strip("/") == "printer/objects/query" and "print_task_config" in (q or "") \
+                and status == 200:
+            try:
+                js = await run_in_threadpool(_orca_sync_rewrite, p, json.loads(content or b"{}"))
+                content = json.dumps(js).encode()
+                hdrs = {k: v for k, v in hdrs.items() if k.lower() != "content-length"}
+            except Exception as e:
+                log.warning("[%s] Orca-Sync: %s", p.id, e)
         if request.method == "POST" and path.strip("/") in ("server/files/upload", "api/files/local") and status < 300:
             # im Sendefenster geplant → gleich in die Warteschlange (auch bei „nur hochladen“)
             try:
@@ -2750,6 +2785,8 @@ async def _mr_handle(request, pid, path):
         return JSONResponse({"result": "ok"} if ok else {"error": {"code": 400, "message": "Dateiname fehlt"}},
                             status_code=200 if ok else 400)
     status, js = orca.offline_answer(p, request.method, path, q)
+    if clean == "printer/objects/query" and "print_task_config" in (q or "") and status == 200:
+        js = await run_in_threadpool(_orca_sync_rewrite, p, js)
     return JSONResponse(js, status_code=status)
 
 
@@ -2758,6 +2795,71 @@ orca_send = OrcaSend(printers, store, spoolman, lambda p, k, sid: _assign_slot(p
                      DATA_DIR, STATIC)
 for _p in printers.values():
     _p.orca_send = orca_send
+
+# ---------- Orca-Filamentprofile beim Filament-Sync gezielt treffen ----------
+oprof = OrcaProfiles(store)
+_SP_CACHE = [0.0, {}]
+
+
+def _spools_cached():
+    if time.time() - _SP_CACHE[0] > 30:
+        m, _ = _spool_map()
+        if m:
+            _SP_CACHE[:] = [time.time(), m]
+    return _SP_CACHE[1]
+
+
+def _fil_info(sp):
+    f = sp.get("filament") or {}
+    col = (f.get("color_hex") or (f.get("multi_color_hexes") or "").split(",")[0] or "").lstrip("#")
+    return {"id": f.get("id"), "vendor": (f.get("vendor") or {}).get("name", ""), "material": f.get("material") or "",
+            "color": ("#" + col[:6]) if col else "", "name": f.get("name") or ""}
+
+
+def _orca_profile_checks(p, tc=None):
+    """Je Kopf: Ziel-Profil, voraussichtliche Wahl von Orca, Hinweis (nur Klipper-Drucker mit bekannter Profilliste)."""
+    presets = oprof.presets_for(p) if getattr(p, "type", "") == "moonraker" else []
+    if not presets:
+        return {}
+    spools = _spools_cached()
+    tc = tc if tc is not None else ((getattr(p, "status_data", None) or {}).get("print_task_config") or {})
+    out = {}
+    for i in range(getattr(p, "channels", 1)):
+        ex = tc.get("filament_exist")
+        if isinstance(ex, list) and i < len(ex) and not ex[i]:
+            continue
+        sid = store.get_slot(p.id, f"T{i}")
+        sp = spools.get(sid) if sid else None
+        if not sp:
+            continue
+        fil = _fil_info(sp)
+        rgba = (tc.get("filament_color_rgba") or [None] * (i + 1))[i] if i < len(tc.get("filament_color_rgba") or []) else None
+        if rgba and len(rgba) >= 6:
+            fil["color"] = "#" + rgba[:6]
+        out[i] = orca_profiles.check(presets, fil, oprof.chosen(fil["id"]))
+    return out
+
+
+def _orca_sync_rewrite(p, js):
+    """Antwort auf Orcas Filament-Sync: Hersteller/Typ je Kopf so setzen, dass Orca das gewünschte Profil wählt."""
+    try:
+        tc = ((js.get("result") or {}).get("status") or {}).get("print_task_config")
+        if not isinstance(tc, dict):
+            return js
+        for i, c in _orca_profile_checks(p, tc).items():
+            if not c.get("vendor") or not c.get("type"):
+                continue
+            for k, v in (("filament_vendor", c["vendor"]), ("filament_type", c["type"]), ("filament_sub_type", "NONE")):
+                arr = list(tc.get(k) or [])
+                while len(arr) <= i:
+                    arr.append("")
+                arr[i] = v
+                tc[k] = arr
+            log.info("[%s] Orca-Sync Kopf %d → „%s“%s", p.id, i + 1, c["target"],
+                     "" if c.get("ok") else f" (Orca nimmt wohl „{c.get('predicted')}“)")
+    except Exception as e:
+        log.warning("[%s] Orca-Sync anpassen: %s", p.id, e)
+    return js
 
 
 def _chamber_for(p, materials):
@@ -3029,10 +3131,13 @@ def _orca_status(body=None):
             st = {}
         heads = []
         try:
-            for sl in p.slots():
+            chk = _orca_profile_checks(p)
+            for i, sl in enumerate(p.slots()):
                 sid = store.get_slot(p.id, sl["key"])
+                c = chk.get(i) or {}
                 heads.append({"label": sl.get("label") or sl["key"], "color": sl.get("color") or "",
-                              "material": sl.get("material") or "", "spool": sid})
+                              "material": sl.get("material") or "", "spool": sid,
+                              "orca": {"target": c.get("target"), "ok": c.get("ok"), "hint": c.get("hint") or ""} if c else None})
         except Exception:
             pass
         temps = [{"name": t.get("label") or t.get("name") or "", "actual": t.get("actual"), "target": t.get("target")}
@@ -3331,7 +3436,7 @@ def _orca_preheat_loop():
 
 
 threading.Thread(target=_orca_preheat_loop, daemon=True).start()
-ORCA_PLUGIN_VERSION = "1.6.5"
+ORCA_PLUGIN_VERSION = "1.7.0"
 
 
 async def api_orca(request):
@@ -3367,7 +3472,8 @@ async def api_orca(request):
         fn = {"check": orca_send.check, "assign": orca_send.do_assign, "job": orca_send.remember_job,
               "drop": lambda b: bambu_inbox.drop(b.get("pending") or "", "im Fenster abgebrochen"),
               "plan": orca_send.plan_preview, "photo": _orca_photo, "status": _orca_status,
-              "control": _orca_control, "queue": _orca_queue, "askphoto": _orca_askphoto}.get(act)
+              "control": _orca_control, "queue": _orca_queue, "askphoto": _orca_askphoto,
+              "presets": oprof.save_list}.get(act)
         if not fn:
             return JSONResponse({"error": "unbekannt"}, status_code=404)
         return JSONResponse(await run_in_threadpool(fn, body))
@@ -5878,6 +5984,7 @@ app = Starlette(
         Route("/api/lager/spools/{sid:int}/edit", api_lager_spool_edit, methods=["POST"]),
         Route("/api/lager/spools/{sid:int}/unarchive", api_lager_unarchive, methods=["POST"]),
         Route("/api/lager/min", api_lager_min, methods=["PUT"]),
+        Route("/api/lager/orca", api_lager_orca, methods=["GET", "PUT"]),
         Route("/api/lager/delete", api_lager_delete, methods=["POST"]),
         Route("/api/history", api_history),
         Route("/api/history/stats", api_history_stats),
