@@ -93,7 +93,22 @@ class BambuInbox:
         log.info("[%s] Orca-Datei für Bambu angenommen: %s (%.1f MB) – wartet auf das Sendefenster", p.id, fn, len(data) / 1e6)
         with self.cond:
             self.cond.notify_all()
+        threading.Timer(60, self._unclaimed, args=(tok, p)).start()
         return tok, fn
+
+    def _unclaimed(self, tok, p):
+        """Nach 60 s noch von keinem Sendefenster abgeholt → Orca/Plugin läuft wohl nicht (oder Plugin aus)."""
+        e = self._pending().get(tok)
+        if not e or tok in self.claims or not self.notify:
+            return
+        log.warning("[%s] Orca-Datei „%s“ wartet seit 60 s auf das Sendefenster", p.id, e["fn"])
+        try:
+            self.notify("error", f"{p.name}: Datei wartet auf das PrintHub-Fenster ⚠",
+                        f"„{e['fn']}“ kam aus Orca, aber kein Sendefenster hat sie geöffnet.\n"
+                        "Läuft Orca mit dem Plugin „PrintHub Senden“ (Datei → Plugins → aktiviert)? Sobald es läuft, "
+                        "öffnet sich das Fenster von selbst – die Datei wartet bis zu 6 Stunden.", "warning")
+        except Exception as ex:
+            log.debug("Warnung Bambu-Eingang: %s", ex)
 
     # ---------- Plugin holt ab ----------
     def next_pending(self, wait=25):

@@ -3337,6 +3337,7 @@ orca_send.estimate = _orca_estimate
 bambu_inbox = BambuInbox(orca_send, printers, store, bambuddy, DATA_DIR)
 orca_send.inbox = bambu_inbox
 bambu_inbox.bb_printer_id = _bb_printer_id
+bambu_inbox.notify = lambda *a: notifier.send(*a)
 
 
 def _orca_plan_utc(plan, secs):
