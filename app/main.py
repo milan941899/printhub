@@ -5649,7 +5649,7 @@ def _tg_wartung(args):
     for p in printers.values():
         _, hours = _hours_total(p)
         ms = maint.printer_status(p, hours)
-        unit = lambda i: {"d": "Tage", "p": "Drucke"}.get(i["unit"], "h")
+        unit = lambda i: {"d": "Tage", "p": "Drucke", "c": "Wechsel"}.get(i["unit"], "h")
         due = [i for i in ms["items"] if i["due"]]
         warn = [i for i in ms["items"] if i["warn"]]
         lines = [f"🔴 {i['name']} – fällig (seit {_de(i['since'], 0)} {unit(i)})" for i in due] + \

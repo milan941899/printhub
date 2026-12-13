@@ -1030,7 +1030,7 @@ function maintBody(p) {
   const s = X.stats[p.id];
   if (!s) return `<div class="muted small">Lade …</div>`;
   const m = s.maintenance || {};
-  const left = i => i.due ? `<b>fällig</b>` : `noch ${(i.remaining || 0).toLocaleString("de-DE", {maximumFractionDigits: 0})} ${i.unit === "d" ? "Tage" : i.unit === "p" ? "Drucke" : "h"}`;
+  const left = i => i.due ? `<b>fällig</b>` : `noch ${(i.remaining || 0).toLocaleString("de-DE", {maximumFractionDigits: 0})} ${i.unit === "d" ? "Tage" : i.unit === "p" ? "Drucke" : i.unit === "c" ? "Wechsel" : "h"}`;
   // Aufgaben je Kopf (U1) zu einer Zeile zusammenfassen: kleine Balken je Kopf, Text/✓ für den dringendsten
   const rows = [], groups = {};
   for (const i of m.items || []) {

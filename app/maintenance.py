@@ -26,6 +26,12 @@ DEFAULT_TYPES = [
      "icon": "📏", "interval": 200, "unit": "h", "rails": ""},
     {"id": "check_ptfe", "name": "PTFE-Schlauch prüfen", "desc": "Auf Abrieb und Verfärbung kontrollieren",
      "icon": "🧵", "interval": 500, "unit": "h", "rails": "", "per_head": True},
+    {"id": "clean_dock", "name": "Kopf-Parkplatz & Düsenwischer reinigen", "desc": "Filamentreste an Parkposition und "
+     "Wischer des Kopfes entfernen (U1) – sammeln sich bei vielen Werkzeugwechseln",
+     "icon": "🧹", "interval": 500, "unit": "c", "rails": "", "per_head": True, "multi": True},
+    {"id": "check_toolhead", "name": "Kopf-Kupplung prüfen", "desc": "Sitz und Spiel der Kopf-Kupplung, Kontakte sauber? "
+     "(U1, nach vielen Werkzeugwechseln)", "icon": "🔩", "interval": 3000, "unit": "c", "rails": "", "per_head": True,
+     "multi": True},
     {"id": "clean_carbon", "name": "Carbonstangen reinigen", "desc": "Nur trocken abwischen, nicht schmieren (X1/P1)",
      "icon": "✨", "interval": 100, "unit": "h", "rails": "carbon"},
     {"id": "lube_steel", "name": "Stahlstangen schmieren", "desc": "Stangen dünn schmieren (P2S)",
@@ -107,6 +113,10 @@ class Maintenance:
         h = ((self.store.data.get("heads") or {}).get(printer.id) or {}).get(head) or {}
         return (h.get("sec") or 0) / 3600
 
+    def head_changes(self, printer, head):
+        h = ((self.store.data.get("heads") or {}).get(printer.id) or {}).get(head) or {}
+        return int(h.get("changes") or 0)
+
     def _split(self, printer, tid):
         """„clean_nozzle@T2“ → (Aufgabe, Kopf)."""
         base, _, head = str(tid).partition("@")
@@ -136,6 +146,8 @@ class Maintenance:
     # --- Status --------------------------------------------------------------
     def item_status(self, printer, t, hours, head=None):
         it = self._item(printer, t, head)
+        if t.get("multi") and not heads_of(printer):
+            it["enabled"] = False                  # nur für Drucker mit mehreren Köpfen (U1)
         if head:
             hours = self.head_hours(printer, head)
         interval = float(it.get("interval") or t["interval"] or 0)
@@ -148,6 +160,11 @@ class Maintenance:
             ref = it.get("last_time") or it.get("created") or now
             it.setdefault("created", int(now))
             since = float(self.history.count_since(printer.name, ref)) if self.history else 0.0
+        elif t.get("unit") == "c":                 # Werkzeugwechsel dieses Kopfes seit der letzten Wartung
+            cur = self.head_changes(printer, head) if head else 0
+            if "last_changes" not in it:
+                it["last_changes"] = cur           # neu: ab jetzt zählen
+            since = float(max(0, cur - int(it.get("last_changes") or 0)))
         else:
             since = max(0.0, hours - (it.get("last_hours") or 0))
         due = bool(interval) and since >= interval
@@ -164,7 +181,7 @@ class Maintenance:
         heads = heads_of(printer)
         out = []
         for t in self.d["types"]:
-            if t.get("per_head") and heads and t.get("unit", "h") == "h":
+            if t.get("per_head") and heads and t.get("unit", "h") in ("h", "c"):
                 out += [self.item_status(printer, t, hours, h) for h in heads]
             else:
                 out.append(self.item_status(printer, t, hours))
@@ -186,6 +203,8 @@ class Maintenance:
         with self.store.lock:
             it = self._item(printer, t, head)
             it.update(last_hours=round(hours, 2), last_time=int(time.time()), notified=False)
+            if head:
+                it["last_changes"] = self.head_changes(printer, head)
             self.d["log"].insert(0, {"time": int(time.time()), "pid": printer.id, "printer": printer.name,
                                      "tid": tid, "name": t["name"] + (f" · Kopf {int(head[1:]) + 1}" if head else ""),
                                      "hours": round(hours, 1), "note": str(note or "")[:200]})
@@ -207,8 +226,8 @@ class Maintenance:
     def save_type(self, data, tid=None):
         name = str(data.get("name") or "").strip()
         unit = data.get("unit") or "h"
-        if unit not in ("h", "d", "p"):
-            raise ValueError("Einheit muss h, d oder p sein")
+        if unit not in ("h", "d", "p", "c"):
+            raise ValueError("Einheit muss h, d, p oder c sein")
         with self.store.lock:
             if tid:
                 t = self._type(tid)
@@ -272,7 +291,7 @@ class Maintenance:
                 self.store._save()
         if due:
             printer.notify("maintenance", "Wartung fällig 🔧",
-                           "\n".join(f"{s['icon']} {s['name']} ({s['since']:g} { {'d': 'Tage', 'p': 'Drucke'}.get(s['unit'], 'h')})"
+                           "\n".join(f"{s['icon']} {s['name']} ({s['since']:g} { {'d': 'Tage', 'p': 'Drucke', 'c': 'Werkzeugwechsel'}.get(s['unit'], 'h')})"
                                      for s in due), "wrench", "default")
 
     # --- Import aus Bambuddy ---------------------------------------------------

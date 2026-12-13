@@ -1146,7 +1146,7 @@ async function loadServices() {
 
 // ---------- Wartung ----------
 let M = null;
-const unitL = u => u === "d" ? "Tage" : u === "p" ? "Drucke" : "h";
+const unitL = u => u === "d" ? "Tage" : u === "p" ? "Drucke" : u === "c" ? "Werkzeugwechsel" : "h";
 const fmtN = v => Number(v || 0).toLocaleString("de-DE", {maximumFractionDigits: 1});
 async function loadMaint(quiet) {
   try { M = await (await fetch("/api/maintenance")).json(); } catch { return; }
@@ -1208,7 +1208,7 @@ function editType(tid) {
     <input id="tf-name" value="${esc(t.name)}" placeholder="Name, z. B. Lüfter reinigen" style="flex:2;min-width:160px">
     <input id="tf-desc" value="${esc(t.desc || "")}" placeholder="Beschreibung (optional)" style="flex:3;min-width:160px">
     <span class="unit-in">alle <input id="tf-int" type="number" min="0" step="1" value="${t.interval}" style="width:80px">
-      <select id="tf-unit"><option value="h" ${t.unit === "h" || !t.unit ? "selected" : ""}>Druckstunden</option><option value="p" ${t.unit === "p" ? "selected" : ""}>Drucke</option><option value="d" ${t.unit === "d" ? "selected" : ""}>Tage</option></select></span>
+      <select id="tf-unit"><option value="h" ${t.unit === "h" || !t.unit ? "selected" : ""}>Druckstunden</option><option value="p" ${t.unit === "p" ? "selected" : ""}>Drucke</option><option value="d" ${t.unit === "d" ? "selected" : ""}>Tage</option><option value="c" ${t.unit === "c" ? "selected" : ""}>Werkzeugwechsel je Kopf (U1)</option></select></span>
     <button class="small-btn primary" onclick="saveType('${tid || ""}')">Speichern</button>
     <button class="small-btn" onclick="$('tform').innerHTML=''">Abbrechen</button></div>`;
   $("tf-name").focus();
