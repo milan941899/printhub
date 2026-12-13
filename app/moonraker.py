@@ -278,7 +278,7 @@ class MoonrakerPrinter(BasePrinter):
             log.debug("Kopfzeiten: %s", e)
         prev = self.last_state
         self.last_state = state
-        progress = st.get("virtual_sdcard", {}).get("progress")
+        progress = self._progress(st, ps)
         if state == "paused" and prev is not None and prev != "paused":
             self.notify("pause", "Druck pausiert ⏸", ps.get("filename", ""), "pause_button", "high",
                         buttons=self.ctl_buttons())
@@ -700,6 +700,39 @@ class MoonrakerPrinter(BasePrinter):
                 log.debug("[%s] Kopf T%s nachholen: %s", self.id, n, e)
                 return
 
+    def _progress(self, st, ps):
+        """Fortschritt 0…1. Schreibt der Slicer M73 (Orca: „noch X %“ nach Druckzeit) in den G-Code, meldet Klipper
+        das als display_status.progress – das ist Zeit-Prozent und viel genauer als der Datei-Fortschritt
+        (virtual_sdcard: gelesene Bytes; z. B. 25 % der Datei, aber schon 42 % der Zeit). Ohne M73 sind beide gleich."""
+        fp = (st.get("virtual_sdcard") or {}).get("progress")
+        dp = (st.get("display_status") or {}).get("progress")
+        fn = ps.get("filename") or ""
+        if getattr(self, "_m73", (None,))[0] != fn:
+            self._m73 = (fn, False)
+        if dp is not None and fp is not None and abs(dp - fp) > 0.015 and dp > 0:
+            self._m73 = (fn, True)                     # merkt sich: diese Datei hat M73
+        return dp if self._m73[1] and dp is not None else fp
+
+    def _remaining_time_based(self, ps, t, est):
+        """Restzeit bei Zeit-Prozent (M73): Slicer-Rest, korrigiert um das tatsächliche Tempo dieses Drucks.
+        M73 kommt nur in ganzen Prozent – zwischen zwei Schritten läuft die Restzeit mit der Uhr weiter."""
+        pd = ps.get("print_duration") or 0
+        pr = self._prep
+        if pr["pd"] is None:
+            return est                                  # noch in der Vorbereitung
+        tc = getattr(self, "_tstep", None)
+        if not tc or tc[0] != t or tc[2] != ps.get("filename"):
+            tc = self._tstep = (t, pd, ps.get("filename"))
+        rem = est * (1 - t)
+        s_el = est * max(0.0, t - pr["p"])              # laut Slicer seit der ersten Schicht vergangen
+        a_el = pd - pr["pd"]                            # tatsächlich vergangen
+        if s_el > 600 and a_el > 0:
+            f = min(1.8, max(0.6, a_el / s_el))
+            w = min(1.0, s_el / (est * 0.3))            # Tempo-Korrektur erst nach und nach voll werten
+            rem *= 1 + (f - 1) * w
+        rem -= min(max(0.0, pd - tc[1]), est / 100)     # seit dem letzten %-Schritt vergangene Zeit
+        return max(0.0, rem)
+
     def _remaining_s(self, ps, progress):
         """Restzeit in Sekunden (oder None) – Slicer-Schätzung, allmählich auf die Hochrechnung überblendet;
         die Vorbereitung bis zur ersten Schicht zählt nicht mit."""
@@ -718,6 +751,8 @@ class MoonrakerPrinter(BasePrinter):
                 pr["pd"], pr["p"] = pd, progress
             else:
                 pr["late"] = True        # erst mitten im Druck gesehen (z. B. PrintHub neu gestartet)
+        if est and getattr(self, "_m73", (None, False))[1] and self._m73[0] == fn:
+            return self._remaining_time_based(ps, progress, est)
         file_rem = None
         if pr["pd"] is not None:
             pe, de = progress - pr["p"], pd - pr["pd"]
@@ -748,7 +783,7 @@ class MoonrakerPrinter(BasePrinter):
         ps = st.get("print_stats", {})
         state = ps.get("state", "")
         active = state in ACTIVE
-        progress = st.get("virtual_sdcard", {}).get("progress")
+        progress = self._progress(st, ps)
         remaining = None
         # Restzeit: Hochrechnen aus dem Datei-Fortschritt ist am Anfang viel zu hoch (Aufheizen, Kalibrieren, Spülen
         # kosten Zeit, aber kaum Bytes – z. B. 23 h statt 3 h). Daher anfangs die Schätzung des Slicers, dann
