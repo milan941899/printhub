@@ -19,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
-from starlette.routing import Mount, Route
+from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 
 from .bambu import BambuPrinter
@@ -2788,6 +2788,62 @@ async def _mr_handle(request, pid, path):
     if clean == "printer/objects/query" and "print_task_config" in (q or "") and status == 200:
         js = await run_in_threadpool(_orca_sync_rewrite, p, js)
     return JSONResponse(js, status_code=status)
+
+
+# ---------- WebSocket für Orca (Moonraker /websocket) durchreichen ----------
+async def mr_websocket(ws):
+    """Orca hält zum U1 eine WebSocket-Verbindung (Live-Status). Über PrintHub einfach durchreichen; im Heimnetz frei,
+    von außen nur mit Orca-Schlüssel. Ist der Drucker aus, wird die Verbindung sofort geschlossen (Orca versucht es
+    später erneut)."""
+    import asyncio
+    pid = ws.path_params.get("pid") or _mr_default()
+    p = orca.printer(pid) if pid else None
+    host = ws.client.host if ws.client else ""
+    key = ws.headers.get("x-api-key") or ws.query_params.get("token") or ""
+    if not p or (_is_external(host) and (not store.data.get("orca_key") or key != store.data.get("orca_key"))):
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    if not p.online:
+        await ws.close(code=1013)
+        return
+    try:
+        import websockets
+    except ImportError:
+        await ws.close(code=1011)
+        return
+    url = p.base.replace("https://", "wss://").replace("http://", "ws://").rstrip("/") + "/websocket"
+    try:
+        async with websockets.connect(url, additional_headers=(p.headers or None), open_timeout=5, max_size=None,
+                                      ping_interval=20) as up:
+            async def client_to_printer():
+                while True:
+                    m = await ws.receive()
+                    if m["type"] == "websocket.disconnect":
+                        return
+                    if m.get("text") is not None:
+                        await up.send(m["text"])
+                    elif m.get("bytes") is not None:
+                        await up.send(m["bytes"])
+
+            async def printer_to_client():
+                async for m in up:
+                    if isinstance(m, (bytes, bytearray)):
+                        await ws.send_bytes(bytes(m))
+                    else:
+                        await ws.send_text(m)
+
+            tasks = {asyncio.create_task(client_to_printer()), asyncio.create_task(printer_to_client())}
+            _done, rest = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for t in rest:
+                t.cancel()
+    except Exception as e:
+        log.debug("[%s] Orca-WebSocket: %s", p.id, e)
+    finally:
+        try:
+            await ws.close()
+        except Exception:
+            pass
 
 
 # ---------- Sendefenster des PrintHub-Orca-Plugins ----------
@@ -5945,6 +6001,8 @@ app = Starlette(
         Route("/api/nfc/{sid:int}", api_nfc_mark, methods=["POST", "DELETE"]),
         Route("/api/progress", api_progress),
         Route("/manifest.webmanifest", manifest),
+        WebSocketRoute("/websocket", mr_websocket),
+        WebSocketRoute("/mr/{pid}/websocket", mr_websocket),
         Route("/mr/{pid}", mr_proxy, methods=["GET", "POST", "PUT", "DELETE"]),
         Route("/server/{rest:path}", mr_root, methods=["GET", "POST", "PUT", "DELETE"]),
         Route("/printer/{rest:path}", mr_root, methods=["GET", "POST", "PUT", "DELETE"]),
