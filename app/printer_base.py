@@ -6,6 +6,15 @@ import time
 log = logging.getLogger("printer")
 
 
+def waste_key(name):
+    import os as _os
+    n = _os.path.basename(str(name or "")).lower()
+    for ext in (".gcode.3mf", ".3mf", ".gcode"):
+        if n.endswith(ext):
+            n = n[: -len(ext)]
+    return n
+
+
 def _de(v, n=2):
     return f"{v:.{n}f}".replace(".", ",")
 
@@ -420,6 +429,14 @@ class BasePrinter:
             job["error_reason"] = text
             self.store.set_job(self.id, job)
 
+    def _waste_for(self, job, part=1.0):
+        """Abfall (Turm/Spülen) dieses Drucks in Gramm – beim Hochladen aus dem G-Code ermittelt."""
+        try:
+            w = (self.store.data.get("waste") or {}).get(waste_key(job.get("name") or ""))
+            return round(w["g"] * max(0.0, min(1.0, part)), 1) if w else None
+        except Exception:
+            return None
+
     def job_ended(self, success: bool, progress=None):
         job = self.store.get_job(self.id)
         if not job:
@@ -522,6 +539,7 @@ class BasePrinter:
             "source": "printhub",
             "stages": self.history_stages(job),
             "toolchanges": job.get("toolchanges"),
+            "waste_g": self._waste_for(job, 1.0 if success else factor),
         }
         pid = None
         if self.history:

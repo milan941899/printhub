@@ -68,6 +68,11 @@ def kpis(rows):
         # Werkzeugwechsel: nur Drucke, bei denen PrintHub sie gezählt hat (Klipper/U1, ab Dez. 2026)
         "toolchanges": sum(r.get("toolchanges") or 0 for r in rows) if any(r.get("toolchanges") is not None for r in rows) else None,
         "tc_prints": sum(r.get("toolchanges") is not None for r in rows),
+        # Abfall (Reinigungsturm, Spülen) – ab Dez. 2026 aus dem G-Code; Kosten anteilig zum Filamentpreis des Drucks
+        "waste_g": round(sum(r.get("waste_g") or 0 for r in rows), 1),
+        "waste_cost": round(sum((r.get("waste_g") or 0) * (r.get("filament_cost") or 0) / r["grams"]
+                                for r in rows if r.get("waste_g") and r.get("grams")), 2),
+        "waste_prints": sum(r.get("waste_g") is not None for r in rows),
     }
 
 
@@ -267,7 +272,7 @@ def compute(rows_all, rng="month", printer="", vendors=None, now=None, frm=None,
     byp = defaultdict(list)
     for r in rows:
         byp[r["printer"]].append(r)
-    out["by_printer"] = [{"name": p, **{k: v for k, v in kpis(rs).items() if k in ("prints", "hours", "grams", "meters", "toolchanges", "kwh", "total_cost", "success_rate")}}
+    out["by_printer"] = [{"name": p, **{k: v for k, v in kpis(rs).items() if k in ("prints", "hours", "grams", "meters", "toolchanges", "waste_g", "kwh", "total_cost", "success_rate")}}
                          for p, rs in sorted(byp.items())]
     return out
 
@@ -286,7 +291,7 @@ def to_csv(st):
     w.writerow(["Kennzahl", "Wert"])
     for lab, key in (("Drucke", "prints"), ("Erfolgreich", "ok"), ("Fehlgeschlagen", "fail"), ("Abgebrochen", "cancel"),
                      ("Erfolgsrate (%)", "success_rate"), ("Druckzeit (h)", "hours"), ("Filament (g)", "grams"), ("Filament (m, ca.)", "meters"),
-                     ("Werkzeugwechsel", "toolchanges"),
+                     ("Werkzeugwechsel", "toolchanges"), ("Abfall Turm/Spülen (g)", "waste_g"), ("Abfall-Kosten (€)", "waste_cost"),
                      ("Strom (kWh)", "kwh"), ("Filamentkosten (€)", "filament_cost"), ("Stromkosten (€)", "energy_cost"),
                      ("Verschleiß (€)", "wear_cost"), ("Gesamtkosten (€)", "total_cost")):
         w.writerow([lab, de(k.get(key))])

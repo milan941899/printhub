@@ -53,7 +53,12 @@ def read_job(path, plate=1):
     job = parse_job(head, tail)
     if thumb and not job.get("thumbnail"):
         job["thumbnail"] = thumb
+    if WASTE_HOOK:
+        WASTE_HOOK(os.path.basename(path).split("__", 1)[-1], data)
     return job
+
+
+WASTE_HOOK = None        # aus main: (Dateiname, G-Code) → Abfall im Hintergrund auswerten
 
 
 class BambuInbox:

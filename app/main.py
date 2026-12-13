@@ -2756,6 +2756,7 @@ async def _mr_handle(request, pid, path):
                 oj = _orca_job(fn)
                 if fn:
                     _orca_check_m73(p, fn, body)
+                    _waste_scan(fn, body)
                 if fn and not oj:
                     _orca_no_window(p, fn)
                 if fn and oj and not oj.get("queued") and ((oj.get("plan") or {}).get("mode") or "now") != "now":
@@ -2773,6 +2774,7 @@ async def _mr_handle(request, pid, path):
         if f.filename and not _orca_job(f.filename):
             _orca_no_window(p, f.filename)
         _orca_check_m73(p, f.filename or "", data)
+        _waste_scan(f.filename or "", data)
         start = str(form.get("print", "")).strip().lower() in ("true", "1", "yes", "on")
         res = await run_in_threadpool(orca.accept_upload, p, f.filename, data, start, clean.startswith("api/"))
         return JSONResponse(res, status_code=201)
@@ -2995,6 +2997,31 @@ def _orca_epoch(when):
 
 def _orca_job(fn):
     return (store.data.get("orca_jobs") or {}).get(os.path.basename(fn or ""))
+
+
+def _waste_scan(fn, data):
+    """Abfall (Turm/Spülen) aus dem G-Code im Hintergrund auswerten und je Dateiname merken."""
+    from .gcode_waste import analyze
+    from .printer_base import waste_key
+
+    def run():
+        try:
+            t0 = time.time()
+            r = analyze(data)
+            if r is None:
+                return
+            with store.lock:
+                d = store.data.setdefault("waste", {})
+                d[waste_key(fn)] = {**r, "t": time.time()}
+                for k in [k for k, v in d.items() if time.time() - v.get("t", 0) > 60 * 86400]:
+                    d.pop(k, None)
+                store._save()
+            log.info("Abfall „%s“: %.1f g (Turm/Spülen) – %.1f s", os.path.basename(fn), r["g"], time.time() - t0)
+        except Exception as e:
+            log.warning("Abfall auswerten „%s“: %s", fn, e)
+    w = (store.data.get("waste") or {}).get(waste_key(fn)) if fn else None
+    if data and fn and not (w and time.time() - w.get("t", 0) < 600):
+        threading.Thread(target=run, daemon=True).start()
 
 
 def _orca_check_m73(p, fn, data):
@@ -3416,6 +3443,8 @@ bambu_inbox = BambuInbox(orca_send, printers, store, bambuddy, DATA_DIR)
 orca_send.inbox = bambu_inbox
 bambu_inbox.bb_printer_id = _bb_printer_id
 bambu_inbox.notify = lambda *a: notifier.send(*a)
+from . import orca_bambu as _ob  # noqa: E402
+_ob.WASTE_HOOK = _waste_scan
 
 
 def _orca_plan_utc(plan, secs):
@@ -5608,6 +5637,7 @@ def _tg_statistik(args):
            + f"\nDruckzeit: {_de(k['hours'], 1)} h\nFilament: "
            + (f"{_de(k['grams'] / 1000, 2)} kg" if k['grams'] >= 1000 else f"{_de(k['grams'])} g") + f" · ≈ {_de(k['meters'])} m"
            + (f"\nWerkzeugwechsel: {_de(k['toolchanges'])}" if k.get("toolchanges") else "")
+           + (f"\nAbfall (Turm/Spülen): {_de(k['waste_g'])} g ≈ {_de(k['waste_cost'], 2)} €" if k.get("waste_g") else "")
            + (f"\nStrom: {_de(k['kwh'], 2)} kWh" if k.get("kwh") else "")
            + f"\nKosten: {_de(k['total_cost'], 2)} € (Ø {_de(k['avg_cost'], 2)} € pro Druck)"
            + "\n\n/statistik woche · jahr · gesamt")
