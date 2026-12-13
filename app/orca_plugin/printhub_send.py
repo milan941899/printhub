@@ -332,6 +332,36 @@ def _try(f):
         pass
 
 
+MINI_HTML = """<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;background:#11161a;color:#cbd5e1;font:11px system-ui,sans-serif;overflow:hidden}
+@media (prefers-color-scheme: light){html,body{background:#f4f6f8;color:#334155}}
+#x{display:block;width:100%;height:42px;border:0;background:transparent;color:inherit;font-size:22px;cursor:pointer}
+#x:hover{background:rgba(127,127,127,.15)}
+.p{text-align:center;margin:10px 0;cursor:pointer}
+.p i{display:block;width:12px;height:12px;border-radius:50%;margin:0 auto 3px;background:#64748b}
+.p b{display:block;font-weight:600}
+</style></head><body><button id="x" title="PrintHub-Seitenleiste aufklappen">‹</button><div id="l"></div><script>
+const b = window.orca, pend = {}; let seq = 0;
+if (b) b.onMessage(m => { const p = m && pend[m.id]; if (p) { delete pend[m.id]; m.ok ? p.res(m.data) : p.rej(new Error(m.error)); } });
+const api = (path, body) => new Promise((res, rej) => { const id = ++seq; pend[id] = {res, rej}; b.postMessage({action: "api", id, path, body: body || {}}); });
+const open_ = () => b && b.postMessage({action: "expand"});
+document.getElementById("x").onclick = open_;
+async function poll() {
+  try {
+    const s = await api("status");
+    document.getElementById("l").innerHTML = (s.printers || []).map(p => {
+      const c = !p.online ? "#64748b" : p.paused ? "#f59e0b" : p.printing ? "#3b82f6" : "#22c55e";
+      const t = p.printing || p.paused ? (p.progress || 0) + "%" : "";
+      return `<div class="p" title="${p.name}: ${p.state || ""}"><i style="background:${c}"></i><b>${t}</b></div>`;
+    }).join("");
+    document.querySelectorAll(".p").forEach(e => e.onclick = open_);
+  } catch (e) {}
+  setTimeout(poll, 10000);
+}
+poll();
+</script></body></html>"""
+
+
 class Dock:
     """Seitenleiste „PrintHub“ in Orca: Live-Stand der Drucker, Warteschlange, Pause/Abbrechen."""
     panel = None
@@ -345,16 +375,40 @@ class Dock:
         except Exception:
             return False
 
+    mini = False
+
     @classmethod
-    def open(cls):
+    def open(cls, mini=None):
         cls.hub = cls.hub or PrintHub()
-        html = cls.hub.page("dock")
-        cls.panel = orca.host.ui.create_dock_panel(html=html, title="PrintHub", width=340, height=720,
-                                                   on_message=cls.on_message, on_close=cls.on_close, dock="right")
+        if mini is None:
+            try:
+                with open(cls.FLAG) as f:
+                    mini = f.read().strip() == "mini"
+            except OSError:
+                mini = False
+        cls.mini = bool(mini)
+        if cls.mini:    # eingeklappt: schmaler Streifen mit Pfeil und Status-Punkten (Orca kann Leisten nicht umbreiten)
+            cls.panel = orca.host.ui.create_dock_panel(html=MINI_HTML, title="PH", width=46, height=720,
+                                                       on_message=cls.on_message, on_close=cls.on_close, dock="right")
+        else:
+            html = cls.hub.page("dock")
+            cls.panel = orca.host.ui.create_dock_panel(html=html, title="PrintHub", width=340, height=720,
+                                                       on_message=cls.on_message, on_close=cls.on_close, dock="right")
         try:
-            open(cls.FLAG, "w").close()       # beim nächsten Start von Orca wieder öffnen
+            with open(cls.FLAG, "w") as f:    # beim nächsten Start von Orca wieder so öffnen
+                f.write("mini" if cls.mini else "full")
         except OSError:
             pass
+
+    @classmethod
+    def toggle_mini(cls, mini):
+        p, cls.panel = cls.panel, None
+        try:
+            if p is not None:
+                p.close()
+        except Exception:
+            pass
+        cls.open(mini=mini)
 
     @classmethod
     def close(cls):
@@ -375,6 +429,9 @@ class Dock:
 
     @classmethod
     def on_message(cls, m):
+        if isinstance(m, dict) and m.get("action") in ("collapse", "expand"):
+            cls.toggle_mini(m["action"] == "collapse")
+            return
         if isinstance(m, dict) and m.get("action") == "api":
             if cls.hub is not None:
                 Presets.maybe_send(cls.hub, force=m.get("path") == "presets")

@@ -45,7 +45,7 @@ html body button.go{background:var(--green)!important;color:#fff!important;borde
 </style>
 </head>
 <body>
-<div class="top"><b>PrintHub</b><span class="m" id="upd">…</span></div>
+<div class="top"><b>PrintHub</b><span class="m" id="upd">…</span><button id="mini" title="Seitenleiste einklappen (schmaler Streifen)" style="padding:0 8px;font-size:15px;line-height:20px">›</button></div>
 <div id="list"></div>
 <div class="pc" id="queue" style="display:none"></div>
 <div id="big"><img alt=""></div>
@@ -190,6 +190,7 @@ async function poll() {
       api("photo", {printer: p.id, kind: "live"}).then(r => { CAM[p.id] = r.data; if (!armed) draw(); }).catch(() => {});
 }
 if (bridge) bridge.postMessage({action: "ready"});
+$("mini").onclick = () => { if (bridge) bridge.postMessage({action: "collapse"}); else toast("Einklappen geht ab Plugin 1.8.0"); };
 poll(); setInterval(poll, 5000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
 </script>
