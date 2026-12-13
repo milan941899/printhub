@@ -2754,6 +2754,8 @@ async def _mr_handle(request, pid, path):
                 fn = ((js.get("result") or js).get("item") or {}).get("path") or \
                      (((js.get("files") or {}).get("local") or {}).get("name")) or ""
                 oj = _orca_job(fn)
+                if fn:
+                    _orca_check_m73(p, fn, body)
                 if fn and not oj:
                     _orca_no_window(p, fn)
                 if fn and oj and not oj.get("queued") and ((oj.get("plan") or {}).get("mode") or "now") != "now":
@@ -2770,6 +2772,7 @@ async def _mr_handle(request, pid, path):
         data = await f.read()
         if f.filename and not _orca_job(f.filename):
             _orca_no_window(p, f.filename)
+        _orca_check_m73(p, f.filename or "", data)
         start = str(form.get("print", "")).strip().lower() in ("true", "1", "yes", "on")
         res = await run_in_threadpool(orca.accept_upload, p, f.filename, data, start, clean.startswith("api/"))
         return JSONResponse(res, status_code=201)
@@ -2992,6 +2995,25 @@ def _orca_epoch(when):
 
 def _orca_job(fn):
     return (store.data.get("orca_jobs") or {}).get(os.path.basename(fn or ""))
+
+
+def _orca_check_m73(p, fn, data):
+    """Hat die G-Code-Datei Restzeit-Angaben (M73)? Ohne sie rechnet PrintHub die Restzeit nur aus dem Datei-Fortschritt
+    (am Anfang oft Stunden zu hoch) – dann einmal am Tag sagen, wo man es in Orca einschaltet."""
+    try:
+        if not data or not str(fn).lower().endswith(".gcode") or b"\nM73 " in data[:4_000_000] or b"\nM73 " in data[-4_000_000:]:
+            return
+        log.info("[%s] „%s“ hat keine Restzeit-Angaben (M73)", p.id, os.path.basename(fn))
+        last = store.data.get("m73_hint_t") or 0
+        if time.time() - last < 86400:
+            return
+        store.data["m73_hint_t"] = time.time()
+        notifier.send("error", f"{p.name}: Restzeit wird ungenau ⚠",
+                      f"„{os.path.basename(fn)}“ enthält keine Restzeit-Angaben (M73) – PrintHub kann die Restzeit dann nur "
+                      "grob schätzen.\nIn Orca: Druckereinstellungen → Allgemein (Erweitert) → „Restdruckzeit nicht setzen“ "
+                      "bzw. „Disable set remaining print time“ ausschalten und das Profil speichern.", "warning")
+    except Exception as e:
+        log.debug("M73-Prüfung: %s", e)
 
 
 def _orca_no_window(p, fn):
