@@ -521,6 +521,7 @@ class BasePrinter:
             "estimate": job.get("estimate"),
             "source": "printhub",
             "stages": self.history_stages(job),
+            "toolchanges": job.get("toolchanges"),
         }
         pid = None
         if self.history:

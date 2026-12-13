@@ -253,6 +253,15 @@ class MoonrakerPrinter(BasePrinter):
             if z and z < 400 and 0.01 < prog < 0.995 and extruding and (layer is None or layer >= 1) \
                     and z > cur_max + 0.5 and (cur_max <= 0 or z <= cur_max + 3):
                 mz[self.id] = round(z, 1)
+        if state == "printing" and cur and ((st.get("print_stats") or {}).get("info") or {}).get("current_layer"):
+            job = self.store.get_job(self.id)
+            if job is not None and job.get("tc_head") != cur:
+                if job.get("tc_head"):
+                    job["toolchanges"] = (job.get("toolchanges") or 0) + 1
+                else:
+                    job.setdefault("toolchanges", 0)
+                job["tc_head"] = cur
+                self.store.set_job(self.id, job)
         if state == "printing" and cur:
             h = heads.setdefault(cur, {"sec": 0.0, "changes": 0})
             if self._head_t and self._head_cur:

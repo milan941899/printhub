@@ -2719,6 +2719,8 @@ async def _mr_handle(request, pid, path):
                 fn = ((js.get("result") or js).get("item") or {}).get("path") or \
                      (((js.get("files") or {}).get("local") or {}).get("name")) or ""
                 oj = _orca_job(fn)
+                if fn and not oj:
+                    _orca_no_window(p, fn)
                 if fn and oj and not oj.get("queued") and ((oj.get("plan") or {}).get("mode") or "now") != "now":
                     await run_in_threadpool(_orca_queue_planned, p, fn)
             except Exception as e:
@@ -2731,6 +2733,8 @@ async def _mr_handle(request, pid, path):
         if f is None or not hasattr(f, "read"):
             return JSONResponse({"error": {"code": 400, "message": "keine Datei"}}, status_code=400)
         data = await f.read()
+        if f.filename and not _orca_job(f.filename):
+            _orca_no_window(p, f.filename)
         start = str(form.get("print", "")).strip().lower() in ("true", "1", "yes", "on")
         res = await run_in_threadpool(orca.accept_upload, p, f.filename, data, start, clean.startswith("api/"))
         return JSONResponse(res, status_code=201)
@@ -2830,6 +2834,19 @@ def _orca_epoch(when):
 
 def _orca_job(fn):
     return (store.data.get("orca_jobs") or {}).get(os.path.basename(fn or ""))
+
+
+def _orca_no_window(p, fn):
+    """Datei kam aus Orca, aber ohne PrintHub-Sendefenster – meist fehlt im Prozessprofil das Slicing-Pipeline-Plugin
+    (z. B. neues/anderes Profil). Nur melden, wenn das Plugin schon einmal benutzt wurde."""
+    if not store.data.get("orca_jobs"):
+        return
+    name = os.path.basename(fn)
+    log.warning("[%s] Orca-Datei „%s“ ohne Sendefenster angekommen", p.id, name)
+    notifier.send("error", f"{p.name}: ohne PrintHub-Fenster gesendet ⚠",
+                  f"„{name}“ kam ohne Sendefenster an – Bettvermessung, Köpfe und Planung aus dem Fenster fehlen.\n"
+                  "In Orca: Prozess → Sonstiges → Slicing-Pipeline-Plugin → „PrintHub Senden“ hinzufügen und das Profil "
+                  "speichern (fehlt oft bei neuen oder anderen Prozessprofilen).", "warning")
 
 
 def _orca_deliver_at(p, fn):
@@ -5403,7 +5420,9 @@ def _tg_statistik(args):
     name = {"week": "Diese Woche", "month": "Dieser Monat", "year": "Dieses Jahr", "all": "Gesamt"}[rng]
     txt = (f"Drucke: {k['prints']} ({k['ok']} fertig, {k['fail']} Fehler, {k['cancel']} abgebrochen)"
            + (f"\nErfolgsrate: {_de(k['success_rate'], 1)} %" if k.get("success_rate") is not None else "")
-           + f"\nDruckzeit: {_de(k['hours'], 1)} h\nFilament: {_de(k['grams'])} g"
+           + f"\nDruckzeit: {_de(k['hours'], 1)} h\nFilament: "
+           + (f"{_de(k['grams'] / 1000, 2)} kg" if k['grams'] >= 1000 else f"{_de(k['grams'])} g") + f" · ≈ {_de(k['meters'])} m"
+           + (f"\nWerkzeugwechsel: {_de(k['toolchanges'])}" if k.get("toolchanges") else "")
            + (f"\nStrom: {_de(k['kwh'], 2)} kWh" if k.get("kwh") else "")
            + f"\nKosten: {_de(k['total_cost'], 2)} € (Ø {_de(k['avg_cost'], 2)} € pro Druck)"
            + "\n\n/statistik woche · jahr · gesamt")

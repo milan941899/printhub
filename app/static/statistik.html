@@ -77,7 +77,10 @@ const W = {
 const KT = {
   prints: {l: "Drucke", v: k => nf(k.prints), s: k => `${k.ok} fertig · ${k.fail} Fehler · ${k.cancel} abgebr.`, d: "prints"},
   hours: {l: "Druckzeit", v: k => hrs(k.hours), d: "hours"},
-  grams: {l: "Filament", v: k => g(k.grams), s: k => `Ø ${g(k.avg_grams)} pro Druck`, d: "grams"},
+  grams: {l: "Filament", v: k => g(k.grams), s: k => `≈ ${nf(k.meters)} m · Ø ${g(k.avg_grams)} pro Druck`, d: "grams"},
+  meters: {l: "Filament (Länge)", v: k => `≈ ${nf(k.meters)} m`, s: k => g(k.grams), d: "meters"},
+  toolchanges: {l: "Werkzeugwechsel", v: k => k.toolchanges == null ? "–" : nf(k.toolchanges),
+    s: k => k.tc_prints ? `in ${k.tc_prints} Drucken gezählt` : "wird ab jetzt gezählt (U1)", d: "toolchanges"},
   kwh: {l: "Strom", v: k => PH.kwh(k.kwh), s: k => eur(k.energy_cost), d: "kwh"},
   filament_cost: {l: "Filamentkosten", v: k => eur(k.filament_cost), d: "filament_cost"},
   energy_cost: {l: "Stromkosten", v: k => eur(k.energy_cost), d: "energy_cost"},
@@ -414,9 +417,9 @@ const R = {
     if (view("printers", 0) === "bars") {
       return hbars(S.by_printer, {val: x => x.hours, fmt: hrs, sub: x => ` · ${x.prints} Drucke · ${g(x.grams)}`, color: (x, i) => C(i), });
     }
-    return `<div style="overflow-x:auto"><table class="list small"><tr><th>Drucker</th><th class="num">Drucke</th><th class="num">Erfolg</th><th class="num">Druckzeit</th><th class="num">Filament</th><th class="num">Strom</th><th class="num">Kosten</th></tr>
+    return `<div style="overflow-x:auto"><table class="list small"><tr><th>Drucker</th><th class="num">Drucke</th><th class="num">Erfolg</th><th class="num">Druckzeit</th><th class="num">Filament</th><th class="num">Länge</th><th class="num">Werkzeugw.</th><th class="num">Strom</th><th class="num">Kosten</th></tr>
       ${S.by_printer.map(p => `<tr><td>${esc(p.name)}</td><td class="num">${p.prints}</td><td class="num">${p.success_rate == null ? "–" : nf(p.success_rate) + " %"}</td>
-        <td class="num">${hrs(p.hours)}</td><td class="num">${g(p.grams)}</td><td class="num">${PH.kwh(p.kwh)}</td><td class="num">${eur(p.total_cost)}</td></tr>`).join("")}</table></div>`;
+        <td class="num">${hrs(p.hours)}</td><td class="num">${g(p.grams)}</td><td class="num">≈ ${nf(p.meters || 0)} m</td><td class="num">${p.toolchanges == null ? "–" : nf(p.toolchanges)}</td><td class="num">${PH.kwh(p.kwh)}</td><td class="num">${eur(p.total_cost)}</td></tr>`).join("")}</table></div>`;
   },
 };
 function periodRange() {

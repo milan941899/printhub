@@ -30,6 +30,25 @@ def _mat(m):
     return (m or "").strip().upper() or "unbekannt"
 
 
+# Dichte (g/cm³) für die Umrechnung Gramm → Meter (1,75 mm: 2,405 cm³ je Meter)
+DENS = {"PLA": 1.24, "PETG": 1.27, "PET": 1.27, "ABS": 1.04, "ASA": 1.07, "TPU": 1.21, "PA": 1.14, "PC": 1.20,
+        "PVA": 1.23, "HIPS": 1.04, "PP": 0.90}
+CM3_PER_M = 2.405
+
+
+def meters(r):
+    """Gedrucktes Filament eines Drucks in Metern (aus Gewicht und Material je Kopf)."""
+    us = [u for u in r.get("usage") or [] if u.get("grams")]
+    if not us:
+        return (r.get("grams") or 0) / (DENS["PLA"] * CM3_PER_M)
+    tot = 0.0
+    for u in us:
+        m = _mat(u.get("material")).replace("-", " ").replace("+", " ").split()
+        d = next((DENS[k] for k in sorted(DENS, key=len, reverse=True) if m and m[0].startswith(k)), DENS["PLA"])
+        tot += u["grams"] / (d * CM3_PER_M)
+    return tot
+
+
 def kpis(rows):
     n = len(rows)
     ok = sum(r["outcome"] == "ok" for r in rows)
@@ -45,6 +64,10 @@ def kpis(rows):
         "kwh": s("kwh"), "energy_cost": round(s("energy_cost"), 2), "filament_cost": round(s("filament_cost"), 2),
         "wear_cost": round(s("wear_cost"), 2), "total_cost": round(s("total_cost"), 2),
         "avg_cost": round(s("total_cost") / n, 2) if n else 0,
+        "meters": round(sum(meters(r) for r in rows)),
+        # Werkzeugwechsel: nur Drucke, bei denen PrintHub sie gezählt hat (Klipper/U1, ab Dez. 2026)
+        "toolchanges": sum(r.get("toolchanges") or 0 for r in rows) if any(r.get("toolchanges") is not None for r in rows) else None,
+        "tc_prints": sum(r.get("toolchanges") is not None for r in rows),
     }
 
 
@@ -244,7 +267,7 @@ def compute(rows_all, rng="month", printer="", vendors=None, now=None, frm=None,
     byp = defaultdict(list)
     for r in rows:
         byp[r["printer"]].append(r)
-    out["by_printer"] = [{"name": p, **{k: v for k, v in kpis(rs).items() if k in ("prints", "hours", "grams", "kwh", "total_cost", "success_rate")}}
+    out["by_printer"] = [{"name": p, **{k: v for k, v in kpis(rs).items() if k in ("prints", "hours", "grams", "meters", "toolchanges", "kwh", "total_cost", "success_rate")}}
                          for p, rs in sorted(byp.items())]
     return out
 
@@ -262,7 +285,8 @@ def to_csv(st):
     w.writerow([])
     w.writerow(["Kennzahl", "Wert"])
     for lab, key in (("Drucke", "prints"), ("Erfolgreich", "ok"), ("Fehlgeschlagen", "fail"), ("Abgebrochen", "cancel"),
-                     ("Erfolgsrate (%)", "success_rate"), ("Druckzeit (h)", "hours"), ("Filament (g)", "grams"),
+                     ("Erfolgsrate (%)", "success_rate"), ("Druckzeit (h)", "hours"), ("Filament (g)", "grams"), ("Filament (m, ca.)", "meters"),
+                     ("Werkzeugwechsel", "toolchanges"),
                      ("Strom (kWh)", "kwh"), ("Filamentkosten (€)", "filament_cost"), ("Stromkosten (€)", "energy_cost"),
                      ("Verschleiß (€)", "wear_cost"), ("Gesamtkosten (€)", "total_cost")):
         w.writerow([lab, de(k.get(key))])
@@ -279,9 +303,11 @@ def to_csv(st):
     for v in st["vendors"]:
         w.writerow([v["name"], v["g"], de(v["cost"])])
     w.writerow([])
-    w.writerow(["Drucker", "Drucke", "Druckzeit (h)", "Filament (g)", "Strom (kWh)", "Kosten (€)", "Erfolgsrate (%)"])
+    w.writerow(["Drucker", "Drucke", "Druckzeit (h)", "Filament (g)", "Filament (m, ca.)", "Werkzeugwechsel", "Strom (kWh)",
+                "Kosten (€)", "Erfolgsrate (%)"])
     for p in st["by_printer"]:
-        w.writerow([p["name"], p["prints"], de(p["hours"]), p["grams"], de(p["kwh"]), de(p["total_cost"]), de(p["success_rate"])])
+        w.writerow([p["name"], p["prints"], de(p["hours"]), p["grams"], p.get("meters"), de(p.get("toolchanges")), de(p["kwh"]),
+                    de(p["total_cost"]), de(p["success_rate"])])
     w.writerow([])
     w.writerow(["Fehlergrund", "Anzahl"])
     for r, n in st["failures"]["reasons"]:
