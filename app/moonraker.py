@@ -8,6 +8,8 @@ from urllib.parse import quote
 
 import requests
 
+from .spoolman import norm_uid
+
 from .camera import SnapshotCamera, UrlCamera
 from .printer_base import BasePrinter
 
@@ -188,7 +190,7 @@ class MoonrakerPrinter(BasePrinter):
             have = set(r.json()["result"]["objects"])
         except Exception:
             return []
-        want = ["print_task_config", "temperature_sensor cavity", "fan_generic exhaust_fan", "fan_generic circulation_fan",
+        want = ["print_task_config", "filament_detect", "temperature_sensor cavity", "fan_generic exhaust_fan", "fan_generic circulation_fan",
                 "fan_generic cavity_fan", "purifier", "machine_state_manager"]
         for i in range(self.channels):
             want += [f"heater_fan e{i}_nozzle_fan", f"fan_generic e{i}_fan"]
@@ -604,42 +606,54 @@ class MoonrakerPrinter(BasePrinter):
                         "material": mat if exist else "", "color": ("#" + rgba[:6]) if exist and len(rgba) >= 6 else "",
                         "vendor": (at("filament_vendor", i) or "") if exist else "",
                         "rfid": bool(at("filament_official", i)) if exist else False,
-                        "printer_spool": at("filament_spool_id", i) or 0})
+                        "printer_spool": at("filament_spool_id", i) or 0,
+                        "card_uid": self.card_uid(i)})
         return out
+
+    def card_uid(self, i):
+        """Nummer des NFC-Tags, den der U1 am Kopf i gelesen hat (filament_detect.info[i].CARD_UID, Liste von Bytes) –
+        geht auch ohne die Spoolman-Integration des U1. Leer, wenn kein Tag erkannt (dann den Kopf NICHT leeren)."""
+        with self.lock:
+            info = (self.status_data.get("filament_detect") or {}).get("info")
+        if not isinstance(info, list) or i >= len(info) or not isinstance(info[i], dict):
+            return ""
+        return norm_uid(info[i].get("CARD_UID"))
 
     U1_TYPES = ("PETG", "PLA", "ABS", "ASA", "TPU", "PVA", "PC", "PA", "PET", "HIPS", "PP")
 
     def set_slot_filament(self, key, spool):
-        """Spoolman-Spule am Kopf hinterlegen (SET_SPOOL_ID; 0 = keine) und – bei Rollen ohne Snapmaker-Chip –
-        Hersteller/Material/Farbe an den Kopf schreiben, damit OrcaSlicer beim Filament-Sync das passende
-        eigenständige Profil findet (Hersteller + Typ wie in Spoolman). Ist der U1 aus, wird alles beim
-        nächsten Einschalten nachgeholt (Rückgabe: Hinweistext)."""
+        """Spule am Kopf hinterlegen – ohne die Spoolman-Integration des U1 (deren SET_SPOOL_ID gibt es nur mit ihr):
+        SET_PRINT_FILAMENT_CONFIG CONFIG_EXTRUDER=n VENDOR=… FILAMENT_TYPE=… FILAMENT_COLOR_RGBA=… FILAMENT_SPOOL_ID=x FORCE=1.
+        Hersteller/Typ wie in Spoolman, damit OrcaSlicer beim Filament-Sync das passende Profil findet.
+        Leeren: FILAMENT_SPOOL_ID=0 – die Verknüpfung Tag ↔ Spule (card_uids in Spoolman) bleibt dabei erhalten.
+        Original-Snapmaker-Chips werden nie überschrieben (der Befehl setzt sonst „official“ zurück).
+        Ist der U1 aus oder druckt, wird es beim nächsten Einschalten bzw. nach dem Druck nachgeholt (Rückgabe: Hinweis)."""
         n = int(key[1:])
         sid = int((spool or {}).get("id") or 0)
         pend = self.__dict__.setdefault("_cfg_pending", {})
-        cmds = [f"SET_SPOOL_ID CHANNEL={n} SPOOL_ID={sid}"]
+        try:
+            sl = next((x for x in self.slots() if x["key"] == f"T{n}"), {})
+        except Exception:
+            sl = {}
+        if sl.get("rfid") and (not spool or "snapmaker" in (spool.get("vendor") or "").lower()):
+            pend.pop(n, None)
+            log.info("[%s] Kopf %s: Original-Snapmaker-Chip – am U1 nichts geändert (Spule nur in PrintHub)", self.id, key)
+            return None
+        cmd = f"SET_PRINT_FILAMENT_CONFIG CONFIG_EXTRUDER={n}"
         if spool:
             try:
-                sl = next((x for x in self.slots() if x["key"] == f"T{n}"), {})
-            except Exception:
-                sl = {}
-            # Rolle mit Snapmaker-Chip: Werte vom Chip lassen. Aber nur, wenn die zugewiesene Rolle auch eine
-            # Snapmaker-Rolle ist – sonst ist die Chip-Angabe veraltet (z. B. U1 aus, Rolle inzwischen getauscht).
-            chip = sl.get("rfid") and "snapmaker" in (spool.get("vendor") or "").lower()
-            if not chip:
-                try:
-                    c = self._filament_cfg_cmd(n, spool)
-                    # Der U1 hält noch die Angaben einer Chip-Rolle („official“) und lehnt Änderungen sonst ab
-                    cmds.append(c + " FORCE=1" if sl.get("rfid") else c)
-                except ValueError as e:
-                    log.info("[%s] Kopf %s: %s", self.id, key, e)
+                cmd = self._filament_cfg_cmd(n, spool)
+            except ValueError as e:
+                log.info("[%s] Kopf %s: %s", self.id, key, e)
+        cmd += f" FILAMENT_SPOOL_ID={sid} FORCE=1"
+        cmds = [cmd]
+        orca = getattr(self, "orca", None)
         if not self.online:
             pend[n] = cmds
             log.info("[%s] Kopf %s: U1 aus – wird beim Einschalten eingestellt", self.id, key)
-            orca = getattr(self, "orca", None)
-            if orca and len(cmds) > 1:          # damit OrcaSlicers Filament-Sync die Zuweisung auch jetzt schon sieht
+            if orca and spool and "FILAMENT_TYPE=" in cmd:   # damit Orcas Filament-Sync die Zuweisung jetzt schon sieht
                 try:
-                    kv = dict(x.split("=", 1) for x in cmds[1].split()[1:])
+                    kv = dict(x.split("=", 1) for x in cmd.split()[1:] if "=" in x)
                     orca.note_assignment(self, n, spool, kv.get("VENDOR", ""), kv.get("FILAMENT_TYPE", ""),
                                          kv.get("FILAMENT_COLOR_RGBA", ""))
                 except Exception as e:
@@ -647,17 +661,14 @@ class MoonrakerPrinter(BasePrinter):
             return f"{self.name} ist aus – der Kopf wird beim nächsten Einschalten eingestellt"
         with self.lock:
             busy = ((self.status_data.get("print_stats") or {}).get("state") or "") in ("printing", "paused")
+        if busy:
+            pend[n] = cmds
+            log.info("[%s] Kopf %s: am U1 nach dem Druck setzen (Spule #%s)", self.id, key, sid or "–")
+            return None
         try:
-            self._script(cmds[0])
-            log.info("[%s] Kopf %s: Spoolman-Spule %s am Drucker hinterlegt", self.id, key, sid or "–")
-            if len(cmds) > 1:
-                if busy:
-                    pend[n] = cmds[1:]
-                    log.info("[%s] Kopf %s: Material/Farbe nach dem Druck setzen", self.id, key)
-                else:
-                    self._script(cmds[1])
-                    log.info("[%s] Kopf %s am Drucker gesetzt: %s", self.id, key, cmds[1].split(" ", 2)[2])
-            pend.pop(n, None) if not busy or len(cmds) == 1 else None
+            self._script(cmd)
+            pend.pop(n, None)
+            log.info("[%s] Kopf %s am U1 gesetzt: %s", self.id, key, cmd.split(" ", 1)[1])
         except requests.exceptions.ConnectionError:
             pend[n] = cmds
             return f"{self.name} nicht erreichbar – der Kopf wird eingestellt, sobald er wieder da ist"
@@ -670,6 +681,20 @@ class MoonrakerPrinter(BasePrinter):
             log.warning("[%s] Kopf %s am Drucker nicht gesetzt: %s", self.id, key, msg or e)
             return "Zugewiesen ✓ – am U1 nicht übernommen" + (f" ({msg.split(']')[-1].strip()[:80]})" if msg else "")
         return None
+
+    sm_integration = None      # bucht der U1 selbst in Spoolman? (Moonraker-Komponente [spoolman] aktiv)
+
+    def check_spoolman_integration(self):
+        """Moonraker /server/spoolman/status: gibt es nur, wenn die Spoolman-Integration am Drucker an ist – dann bucht der
+        Drucker den Verbrauch selbst. Zusammen mit „Verbrauch an Spoolman buchen“ in PrintHub wäre das doppelt."""
+        if not self.online:
+            return self.sm_integration
+        try:
+            r = self.s.get(self.base + "/server/spoolman/status", headers=self.headers, timeout=5)
+            self.sm_integration = r.status_code == 200
+        except Exception:
+            pass
+        return self.sm_integration
 
     def _script(self, cmd):
         r = self.s.post(self.base + "/printer/gcode/script", params={"script": cmd}, headers=self.headers, timeout=10)
@@ -698,6 +723,8 @@ class MoonrakerPrinter(BasePrinter):
                 except Exception:
                     chip = False
                 for c in (cmds if isinstance(cmds, list) else [cmds]):
+                    if c.startswith("SET_SPOOL_ID"):
+                        continue                    # gibt es nur mit der Spoolman-Integration des U1
                     if chip and c.startswith("SET_PRINT_FILAMENT_CONFIG"):
                         # inzwischen steckt eine Rolle mit Chip im Kopf → deren Werte gelten, nichts überschreiben
                         log.info("[%s] Kopf T%s: Chip-Rolle erkannt – vorgemerkte Material/Farbe verworfen", self.id, n)

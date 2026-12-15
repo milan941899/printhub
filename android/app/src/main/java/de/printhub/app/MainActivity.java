@@ -475,10 +475,12 @@ public class MainActivity extends Activity {
         synchronized (this) { w = writeMsg; id = writeId; }
         if (w != null && id != null) {
             String err = writeTag(tag, w);
+            String serial = hex(tag.getId());          // Tag-Nummer – PrintHub speichert sie an der Spule (card_uids)
             ui.post(() -> {
                 if (id.equals(writeId)) { writeMsg = null; writeId = null; updateReader(); }
                 if (err == null) buzz(120);
-                js("window.__phNfc&&__phNfc.wrote(" + JSONObject.quote(id) + "," + (err == null) + "," + JSONObject.quote(err == null ? "" : err) + ")");
+                js("window.__phNfc&&__phNfc.wrote(" + JSONObject.quote(id) + "," + (err == null) + "," + JSONObject.quote(err == null ? "" : err)
+                        + "," + JSONObject.quote(serial) + ")");
             });
             return;
         }

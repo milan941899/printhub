@@ -845,14 +845,42 @@ function nfcFill() {
     : nfcNoSupport() + `<div class="muted small">Oder mit „NFC Tools“ (unten).</div>`;
   $("n-manual").open = !("NDEFReader" in window);
 }
+// Tag-Nummer (Seriennummer) beim Beschreiben mitlesen: Chrome meldet sie über einen parallelen scan(), die PrintHub-App
+// gibt sie beim Schreiben selbst zurück. Der U1 erkennt die Rolle später an genau dieser Nummer (card_uids in Spoolman).
+function nfcSerialCatcher() {
+  const c = {serial: "", ctrl: null};
+  if (window.__phNfc) window.__phNfc.lastSerial = "";
+  try {
+    c.ctrl = new AbortController();
+    const r = new NDEFReader();
+    r.onreading = ev => { if (ev.serialNumber) c.serial = ev.serialNumber; };
+    r.onreadingerror = () => {};
+    r.scan({signal: c.ctrl.signal}).catch(() => {});
+  } catch {}
+  c.get = () => c.serial || (window.__phNfc && window.__phNfc.lastSerial) || "";
+  c.stop = () => { try { c.ctrl && c.ctrl.abort(); } catch {} };
+  return c;
+}
+// Tag-Nummer an der Spule speichern (und bei anderen Spulen entfernen); ohne Nummer nur „hat Tag“ merken
+async function nfcLink(id, serial) {
+  const r = await (await fetch(`/api/nfc/${id}`, {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(serial ? {uid: serial} : {})})).json().catch(() => ({}));
+  if (r.warn) PH.toast(r.warn, true);
+  else if (r.link && r.link.removed_from && r.link.removed_from.length)
+    PH.toast(`Tag-Nummer von #${r.link.removed_from.join(", #")} auf #${id} umgehängt`);
+  return r;
+}
 async function nfcWrite(b) {
   b.disabled = true; $("n-st").textContent = "Tag jetzt ans Handy halten …";
+  const cat = nfcSerialCatcher();
   try {
     await new NDEFReader().write({records: nfcRecords(NFC.json, NFC.url, $("n-urlfirst").checked)});
-    $("n-st").textContent = ""; PH.toast(`Tag für Rolle #${NFC.id} geschrieben ✓`);
-    fetch(`/api/nfc/${NFC.id}`, {method: "POST"}).then(() => load());
+    await new Promise(r => setTimeout(r, 300));
+    const serial = cat.get();
+    $("n-st").textContent = ""; PH.toast(`Tag für Rolle #${NFC.id} geschrieben ✓` + (serial ? "" : " – Tag-Nummer nicht gelesen, ggf. mit „NFC-Tag lesen“ verknüpfen"), !serial);
+    nfcLink(NFC.id, serial).then(() => load());
   } catch (e) { $("n-st").textContent = "Fehlgeschlagen: " + (e.message || e); }
-  finally { b.disabled = false; }
+  finally { cat.stop(); b.disabled = false; }
 }
 // --- Serie: viele Rollen nacheinander ---
 let NS = null, NP = null;
@@ -944,7 +972,7 @@ async function nfcsGuard() {
   if (!("NDEFReader" in window) || (NS && NS.ctrl)) return;
   try {
     const ctrl = new AbortController(), r = new NDEFReader();
-    r.onreading = () => {};          // gelesene Tags während der Serie einfach ignorieren
+    r.onreading = ev => { if (NS && ev.serialNumber) NS.serial = ev.serialNumber; };   // nur die Tag-Nummer merken
     r.onreadingerror = () => {};
     await r.scan({signal: ctrl.signal});
     if (NS) NS.ctrl = ctrl; else ctrl.abort();
@@ -955,10 +983,12 @@ async function nfcsWrite() {
   nfcsGuard();
   const id = NS.ids[NS.i], url = NS.urls[id] || `${location.origin}/assign?spool=${id}`;
   NS.busy = true; $("ns-go").disabled = true; $("ns-st").textContent = "Tag jetzt ans Handy halten …";
+  NS.serial = ""; if (window.__phNfc) window.__phNfc.lastSerial = "";
   try {
     await new NDEFReader().write({records: nfcRecords(nfcJson(id), url, $("ns-urlfirst").checked)});
     try { navigator.vibrate && navigator.vibrate(120); } catch {}
-    fetch(`/api/nfc/${id}`, {method: "POST"});
+    await new Promise(r => setTimeout(r, 300));
+    nfcLink(id, NS.serial || (window.__phNfc && window.__phNfc.lastSerial) || "");
     const s = _spool(id); if (s) s.nfc = true;
     NS.ok++; NS.i++;
     PH.toast(`#${id} geschrieben ✓ – Tag auf diese Rolle kleben`);
@@ -982,14 +1012,21 @@ function nfcCopy(id) {
 async function nfcRead() {
   try {
     const r = new NDEFReader(); await r.scan(); PH.toast("Tag ans Handy halten …");
-    r.onreading = ev => {
+    r.onreading = async ev => {
       let os = null, url = null;
       for (const rec of ev.message.records) {
         const txt = new TextDecoder().decode(rec.data);
         if (rec.recordType === "url") url = txt;
         else { try { const j = JSON.parse(txt); if (j.protocol === "openspool" || j.type) os = j; } catch {} }
       }
-      const sid = os && +os.spool_id;
+      // schon beschriebene Tags: Tag-Nummer gleich mit der Spule verknüpfen (der U1 erkennt sie dann am Kopf)
+      let sid = os && +os.spool_id;
+      if (!sid && url && url.includes("/assign?spool=")) sid = +(url.split("/assign?spool=")[1] || "").replace(/\D.*$/, "");
+      if (sid && ev.serialNumber) {
+        const l = await nfcLink(sid, ev.serialNumber);
+        if (!l.warn) PH.toast(`Tag mit Rolle #${sid} verknüpft ✓`);
+        await new Promise(r => setTimeout(r, 900));
+      }
       if (sid && _spool(sid)) return location.href = `/assign?spool=${sid}`;
       if (url && url.includes("/assign?spool=")) return location.href = url;
       if (os) {

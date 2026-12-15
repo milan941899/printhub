@@ -688,7 +688,7 @@ function aspool(p, s, i) {
     <div class="a-g">${sp && sp.remaining != null ? `<b>${Math.round(sp.remaining)} g</b>` : (sp ? `#${sp.id}` : "&nbsp;")}</div>
     <div class="a-name" title="${name}">${name}</div>
     ${extra}
-    ${s.hint ? `<div class="a-hint ${s.hint.kind}" title="${esc(s.hint.text)}">${s.hint.kind === "pick" ? "❓ wählen" : "🏷 RFID"}</div>` : ""}
+    ${s.hint ? `<div class="a-hint ${s.hint.kind}" title="${esc(s.hint.text)}">${s.hint.kind === "pick" ? (/NFC/.test(s.hint.text) ? "❓ Tag" : "❓ wählen") : (/NFC/.test(s.hint.text) ? "🏷 NFC" : "🏷 RFID")}</div>` : ""}
     ${PH.cfg.first_marks !== false && p._first && p._first.has(s.key) ? `<div class="a-first" title="Gleiche Sorte liegt mehrfach im AMS – diese zuerst aufbrauchen (beim Sync diesen Slot wählen)">▲ zuerst</div>` : ""}
     <button type="button" class="overlay" aria-label="${esc(s.label)}: Spule wählen" data-pid="${p.id}" data-key="${esc(s.key)}"></button>
   </div>`;
@@ -704,6 +704,7 @@ function amsBody(p) {
       ${ext ? `<div class="ams-ext">${aspool(p, ext, 0)}</div>` : ""}
     </div>
     ${p.track_usage ? "" : `<div class="muted small note">Verbrauch wird hier nicht gebucht (Firmware/SpoolLink bucht selbst).</div>`}
+    ${p.double_booking ? `<div class="small note" style="color:var(--warn,#d97706)">⚠ Verbrauch wird doppelt gebucht: am Drucker ist die Spoolman-Integration an, und PrintHub bucht auch. Am Drucker ausschalten oder in den Einstellungen „Verbrauch an Spoolman buchen“ aus.</div>` : ""}
     ${p.ace ? aceRow(p) : ""}
   </div>`;
 }

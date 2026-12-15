@@ -1754,8 +1754,8 @@ function pcDraw() {
             ${PCK ? ` · API-Schlüssel <code style="user-select:all">${esc(PCK)}</code>` : ""}.
             Beim Drucken nimmt PrintHub die Datei an, das Plugin „PrintHub Senden“ öffnet das Fenster, und nach „Senden“ geht der Auftrag an Bambuddy.</div>` : ""}
           ${bambu ? "" : pcf(i, "api_key", "Moonraker-API-Schlüssel", p.api_key_set ? "gespeichert – leer = behalten" : "nur falls nötig", 'autocomplete="new-password"', "password")}
-          ${pcf(i, "track_usage", "Verbrauch an Spoolman buchen", "Aus, wenn der Drucker selbst bucht (z. B. SpoolLink)", "", "check")}
-          ${bambu ? "" : pcf(i, "auto_assign", "Spulen per RFID zuordnen", "Erkennt der Drucker eine Original-Rolle, sucht PrintHub die passende Spule im Lager", "", "check")}
+          ${pcf(i, "track_usage", "Verbrauch an Spoolman buchen", bambu ? "Aus, wenn der Drucker selbst bucht (z. B. SpoolLink)" : "Nur eins von beiden: entweder PrintHub bucht oder die Spoolman-Integration am Drucker – sonst doppelt (PrintHub warnt dann)", "", "check")}
+          ${bambu ? "" : pcf(i, "auto_assign", "Spulen per NFC-Tag / RFID zuordnen", "Liest der U1 einen NFC-Tag, nimmt PrintHub die Spule mit dieser Tag-Nummer (auch beim Rollenwechsel); bei Original-Rollen sucht es die passende Spule im Lager", "", "check")}
           ${bambu ? "" : `${pcf(i, "chamber_auto", "Abluft-Automatik", "PrintHub regelt die Abluft beim Drucken nach Bauraum-Temperatur und Material statt der festen Voreinstellung des Druckers", "", "check")}
             ${p.chamber_auto ? `<div class="pc-pose">${pcf(i, "chamber_pla", "Ziel PLA/TPU (°C)", "Standard 35", 'inputmode="numeric" placeholder="35"')}${pcf(i, "chamber_petg", "Ziel PETG (°C)", "Standard 45", 'inputmode="numeric" placeholder="45"')}${pcf(i, "chamber_abs", "Ziel ABS/ASA/PC (°C)", "Standard 60 – Wärme halten", 'inputmode="numeric" placeholder="60"')}
               <div class="d small" style="padding:4px 0 8px">Bis 4 °C unter dem Ziel aus, 4 °C darüber 100 %, dazwischen stufenlos. Mehrere Materialien: das empfindlichste zählt. Von Hand gestellt → bis zum nächsten Druck aus.</div></div>` : ""}`}

@@ -1,11 +1,44 @@
 """Anbindung an die Spoolman-REST-API (v1)."""
+import json
 import logging
+import re
 import threading
 import time
 
 import requests
 
 log = logging.getLogger("spoolman")
+
+CARD_FIELD = "card_uids"      # Spoolman-Zusatzfeld (Text, JSON-kodiert): NFC-Tag-Nummern, Hex groß, mit Komma getrennt
+
+
+def norm_uid(x):
+    """Tag-Nummer einheitlich: Hex in Großbuchstaben ohne Trennzeichen (aus „04:a1:…“, Bytes-Liste oder Text)."""
+    if isinstance(x, (list, tuple, bytes, bytearray)):
+        try:
+            b = bytes(int(v) & 255 for v in x)
+        except (TypeError, ValueError):
+            return ""
+        return b.hex().upper() if any(b) else ""
+    h = re.sub(r"[^0-9A-Fa-f]", "", str(x or "")).upper()
+    return h if h.strip("0") else ""
+
+
+def parse_uids(extra):
+    v = (extra or {}).get(CARD_FIELD)
+    if not v:
+        return []
+    try:
+        v = json.loads(v)
+    except (TypeError, ValueError):
+        pass
+    parts = v if isinstance(v, list) else str(v).split(",")
+    out = []
+    for p in parts:
+        u = norm_uid(p)
+        if u and u not in out:
+            out.append(u)
+    return out
 
 
 class Spoolman:
@@ -168,6 +201,51 @@ class Spoolman:
             raise RuntimeError(f"Spoolman {r.status_code}: {r.text[:200]}")
         self.invalidate()
 
+    # --- NFC-Tag-Nummern (card_uids) ------------------------------------------------------------------
+    def ensure_card_field(self):
+        """Zusatzfeld card_uids an den Spulen anlegen, falls es noch fehlt (einmal pro Lauf)."""
+        if getattr(self, "_card_ok", False):
+            return
+        r = self.s.get(self._api("/field/spool"), timeout=self.timeout)
+        r.raise_for_status()
+        if not any(f.get("key") == CARD_FIELD for f in r.json()):
+            self._send("POST", f"/field/spool/{CARD_FIELD}", {"name": "NFC-Tag-Nummern", "field_type": "text"})
+            log.info("Spoolman: Zusatzfeld %s angelegt", CARD_FIELD)
+        self._card_ok = True
+
+    def spool_by_uid(self, uid):
+        uid = norm_uid(uid)
+        if not uid:
+            return None
+        return next((sp for sp in self.spools() if uid in (sp.get("card_uids") or [])), None)
+
+    def link_uid(self, spool_id, uid):
+        """Tag-Nummer an dieser Spule speichern und bei allen anderen (auch archivierten) entfernen.
+        Andere Zusatzfelder bleiben unverändert (es wird das ganze extra mit nur card_uids geändert zurückgeschrieben)."""
+        uid, spool_id = norm_uid(uid), int(spool_id)
+        if not uid:
+            raise ValueError("keine gültige Tag-Nummer")
+        self.ensure_card_field()
+        r = self.s.get(self._api("/spool"), params={"allow_archived": "true"}, timeout=self.timeout)
+        r.raise_for_status()
+        rows = r.json()
+        if not any(sp["id"] == spool_id for sp in rows):
+            raise LookupError(f"Spule #{spool_id} gibt es in Spoolman nicht")
+        moved = []
+        for sp in rows:
+            have = parse_uids(sp.get("extra"))
+            want = (have + [uid] if uid not in have else have) if sp["id"] == spool_id else [u for u in have if u != uid]
+            if want == have:
+                continue
+            extra = dict(sp.get("extra") or {})
+            extra[CARD_FIELD] = json.dumps(",".join(want))
+            self._send("PATCH", f"/spool/{sp['id']}", {"extra": extra})
+            if sp["id"] != spool_id:
+                moved.append(sp["id"])
+        self.invalidate()
+        log.info("NFC-Tag %s → Spule #%s%s", uid, spool_id, f" (vorher bei #{', #'.join(map(str, moved))})" if moved else "")
+        return {"uid": uid, "spool": spool_id, "removed_from": moved}
+
     def update_spool(self, spool_id, data):
         return self._send("PATCH", f"/spool/{int(spool_id)}", data)
 
@@ -207,4 +285,5 @@ class Spoolman:
             "initial": sp.get("initial_weight") or fil.get("weight"),
             "price": sp.get("price") or fil.get("price"),
             "extruder_temp": fil.get("settings_extruder_temp"),
+            "card_uids": parse_uids(sp.get("extra")),
         }

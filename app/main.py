@@ -759,10 +759,43 @@ def public_base(request):
     return base or str(request.base_url).rstrip("/")
 
 
+def _nfc_link(sid, uid):
+    """Tag-Nummer an Spule #sid (card_uids in Spoolman, bei anderen Spulen entfernt). Steckt der Tag gerade in einem
+    U1-Kopf, wird die Spule dort sofort zugeordnet."""
+    from .spoolman import norm_uid
+    r = spoolman.link_uid(sid, uid)
+    u = norm_uid(uid)
+    for p in printers.values():
+        if p.type != "moonraker" or not p.online:
+            continue
+        try:
+            slots = p.slots()
+            if any(s.get("card_uid") == u for s in slots):
+                for s in slots:
+                    if s.get("card_uid") == u:
+                        (store.data.get("nfc_seen") or {}).get(p.id, {}).pop(s["key"], None)
+                _nfc_sync(p, slots)
+        except Exception as e:
+            log.debug("NFC sofort zuordnen %s: %s", p.id, e)
+    return r
+
+
 async def api_nfc_mark(request):
     sid = int(request.path_params["sid"])
     store.nfc_mark(sid, request.method == "POST")
-    return JSONResponse({"ok": True})
+    out = {"ok": True}
+    if request.method == "POST":
+        try:
+            b = await request.json()
+        except Exception:
+            b = {}
+        if (b or {}).get("uid"):
+            try:
+                out["link"] = await run_in_threadpool(_nfc_link, sid, b["uid"])
+            except Exception as e:
+                log.warning("NFC-Tag-Nummer an #%s speichern: %s", sid, e)
+                out = {"ok": True, "warn": f"Tag geschrieben, Nummer aber nicht in Spoolman gespeichert: {e}"}
+    return JSONResponse(out)
 
 
 async def api_labels(request):
@@ -2660,6 +2693,7 @@ async def api_state(request):
                           "hint": h if h and not (h["kind"] == "pick" and sid) else None})
         st["slots"] = slots
         st["track_usage"] = p.track_usage
+        st["double_booking"] = bool(p.track_usage and getattr(p, "sm_integration", None))
         st["camera"] = p.camera is not None
         st["cam_stream"] = bool(p.camera is not None and hasattr(p.camera, "stream_url") and _stream_ok(p))
         st["cam_webrtc"] = bool(p.camera is not None and isinstance(getattr(p.camera, "_webrtc", False), str))
@@ -3715,6 +3749,7 @@ def _assign_slot(p, slot, spool_id):
 rfid_hint = {}      # (pid, slot) -> {"t": Zeit, "kind": "auto"|"pick", "text": …}
 _rfid_seen = {}     # (pid, slot) -> zuletzt gesehener Chip-Fingerabdruck
 _rfid_manual = set()  # Slots, die von Hand gesetzt wurden
+_nfc_unknown = {}     # (pid, slot) -> zuletzt gemeldeter unbekannter Tag (nur einmal loggen)
 
 
 def _rgb(h):
@@ -3747,10 +3782,51 @@ def _rfid_match(s, spools):
     return out
 
 
+def _nfc_sync(p, slots):
+    """NFC-Tags am U1 (Filament Detection = Snapmaker): Tag-Nummer je Kopf lesen, Spule über card_uids in Spoolman
+    finden und zuweisen – auch wenn der Kopf belegt ist (Rollenwechsel). Nur bei einem NEUEN Tag am Kopf; von Hand
+    gesetzte Spulen bleiben, bis ein anderer Tag kommt. Ohne Tag-Nummer (Tag weg/nicht gelesen) bleibt der Kopf, wie er ist.
+    Rückgabe: Köpfe, die per Tag erledigt sind (dort keine Farb-/Chip-Suche mehr)."""
+    done = set()
+    seen = store.data.setdefault("nfc_seen", {}).setdefault(p.id, {})
+    for s in slots:
+        key, uid = s["key"], s.get("card_uid") or ""
+        if not uid:
+            continue
+        k = (p.id, key)
+        if seen.get(key) == uid:
+            if store.get_slot(p.id, key):
+                done.add(key)
+            continue
+        sp = spoolman.spool_by_uid(uid)
+        if not sp:
+            if s.get("rfid"):
+                continue                   # Original-Snapmaker-Chip ohne Verknüpfung: Zuordnung über die Chip-Daten
+            rfid_hint[k] = {"t": time.time(), "kind": "pick",
+                            "text": f"NFC-Tag …{uid[-6:]} unbekannt – im Lager „NFC-Tag lesen“ verknüpfen"}
+            if _nfc_unknown.get(k) != uid:
+                _nfc_unknown[k] = uid
+                log.info("[%s] %s: NFC-Tag %s keiner Spule zugeordnet", p.id, key, uid)
+            continue                       # nicht als gesehen merken – nach dem Verknüpfen gleich zuordnen
+        with store.lock:
+            seen[key] = uid
+            store._save()
+        _rfid_manual.discard(k)
+        done.add(key)
+        if store.get_slot(p.id, key) == sp["id"]:
+            continue
+        warn = _assign_slot(p, key, sp["id"])
+        rfid_hint[k] = {"t": time.time(), "kind": "auto", "text": f"#{sp['id']} per NFC-Tag zugeordnet"}
+        log.info("[%s] %s: per NFC-Tag %s → Spule #%s %s%s", p.id, key, uid, sp["id"], sp["name"], f" ({warn})" if warn else "")
+    return done
+
+
 def _auto_assign(p):
     if p.type != "moonraker" or not p.online or not getattr(p, "auto_assign", True) or p.status().get("printing"):
         return
     slots = p.slots()
+    nfc_done = _nfc_sync(p, slots) if any(s.get("card_uid") for s in slots) else set()
+    slots = [s for s in slots if s["key"] not in nfc_done]
     if not any(s.get("rfid") or s.get("printer_spool") for s in slots):
         return
     spools = spoolman.spools()
@@ -3838,6 +3914,20 @@ def _sampler():
                     _auto_assign(p)
                 except Exception as e:
                     log.debug("RFID-Zuordnung %s: %s", p.id, e)
+        if tick % 60 == 9:              # alle 5 min: bucht ein Klipper-Drucker selbst UND PrintHub? → einmal am Tag warnen
+            for p in printers.values():
+                try:
+                    if hasattr(p, "check_spoolman_integration") and p.check_spoolman_integration() and p.track_usage:
+                        if time.time() - (store.data.get("dbl_book_t", {}).get(p.id) or 0) > 86400:
+                            store.data.setdefault("dbl_book_t", {})[p.id] = time.time()
+                            log.warning("[%s] Doppelt gebucht: Spoolman-Integration am Drucker an UND „Verbrauch an Spoolman "
+                                        "buchen“ in PrintHub an", p.id)
+                            notifier.send("error", f"{p.name}: Verbrauch wird doppelt gebucht ⚠",
+                                          "Am Drucker ist die Spoolman-Integration an, und PrintHub bucht auch („Verbrauch an "
+                                          "Spoolman buchen“). Eins davon ausschalten – empfohlen: am U1 die Integration aus, "
+                                          "PrintHub bucht.", "warning")
+                except Exception as e:
+                    log.debug("Doppelbuchung prüfen %s: %s", p.id, e)
         if tick % 12 == 6:
             try:
                 _watch_services()

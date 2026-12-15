@@ -311,7 +311,9 @@
         encoding: r.recordType === "text" ? "utf-8" : undefined, data: new DataView(unb64(r.data).buffer)}))};
       readers.forEach(rd => { const ev = new Event("reading"); ev.serialNumber = serial; ev.message = message; rd.dispatchEvent(ev); });
     },
-    wrote(id, ok, err) {
+    lastSerial: "",
+    wrote(id, ok, err, serial) {
+      if (ok && serial) this.lastSerial = serial;     // Tag-Nummer des gerade beschriebenen Tags (ab App 1.0.x mit Nummer)
       const w = writes[id]; if (!w) return; delete writes[id];
       ok ? w.res() : w.rej(new DOMException(err || "NFC-Fehler", err === "abgebrochen" ? "AbortError" : "NetworkError"));
     },
