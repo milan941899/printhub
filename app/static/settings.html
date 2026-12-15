@@ -548,6 +548,11 @@
       <div><div class="t">Adresse für QR-Codes &amp; NFC</div><div class="d">Leer = so wie gerade im Browser. Am besten die feste Adresse im WLAN</div></div>
       <input type="url" data-k="public_url" placeholder="http://192.168.1.10:8095" style="width:230px">
     </div>
+    <div class="row">
+      <div><div class="t">Doppelte Buchungen prüfen</div><div class="d">Hat der Drucker (Spoolman-Integration am U1) und PrintHub gleichzeitig gebucht, zeigt Spoolman zu viel Verbrauch. Hier vergleichen und die Gramm zurückbuchen.</div></div>
+      <button type="button" class="small-btn" onclick="dblOpen()">Prüfen</button>
+    </div>
+    <div id="dbl" style="display:none;margin-top:8px"></div>
   </section>
 
   <section class="card" data-if="dry_enabled">
@@ -1187,6 +1192,40 @@ async function loadMaint(quiet) {
   $("mlog").innerHTML = M.log.length ? `<table class="list small"><tr><th>Datum</th><th>Drucker</th><th>Aufgabe</th><th class="num">bei</th><th>Notiz</th></tr>
     ${M.log.map(l => `<tr><td>${new Date(l.time * 1000).toLocaleDateString("de-DE")}</td><td>${esc(l.printer)}</td><td>${esc(l.name)}</td>
       <td class="num">${fmtN(l.hours)} h</td><td>${esc(l.note)}</td></tr>`).join("")}</table>` : "Noch nichts eingetragen.";
+}
+// ---------- Doppelte Buchungen ----------
+async function dblOpen() {
+  const box = $("dbl"); box.style.display = ""; box.innerHTML = '<div class="muted small">Vergleiche Spoolman mit den PrintHub-Buchungen …</div>';
+  const d = await api("/api/lager/double-booking").catch(e => ({error: e.message}));
+  if (d.error) { box.innerHTML = `<div class="small" style="color:var(--bad,#dc2626)">${esc(d.error)}</div>`; return; }
+  if (!d.rows.length) { box.innerHTML = '<div class="muted small">Keine Spule mit U1-Buchungen gefunden.</div>'; return; }
+  const col = {double: "var(--warn,#d97706)", unclear: "var(--muted)", ok: "var(--ok,#16a34a)", done: "var(--muted)"};
+  box.innerHTML = `<div class="small muted" style="margin-bottom:6px">„Spoolman“ = dort verbraucht · „PrintHub“ = selbst gebucht (davon U1) · Vorschlag = höchstens die U1-Buchungen und nie mehr als der Unterschied. Angehakt sind nur eindeutige Fälle.</div>
+    <div style="overflow-x:auto"><table class="list small"><tr><th></th><th>Spule</th><th class="num">Spoolman</th><th class="num">PrintHub (U1)</th><th class="num">Unterschied</th><th class="num">zurückbuchen</th><th>Einschätzung</th></tr>
+    ${d.rows.map(r => `<tr>
+      <td>${r.state === "double" || r.state === "unclear" ? `<input type="checkbox" data-dbl="${r.id}" ${r.state === "double" ? "checked" : ""}>` : ""}</td>
+      <td><span class="dot" style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${esc(r.color)}"></span> #${r.id} ${esc(r.name)}${r.archived ? " (archiviert)" : ""}</td>
+      <td class="num">${r.used.toFixed(1)} g</td><td class="num">${r.ph_total.toFixed(1)} (${r.ph_u1.toFixed(1)}) g</td>
+      <td class="num">${r.diff.toFixed(1)} g</td>
+      <td class="num">${r.state === "double" || r.state === "unclear" ? `<input type="number" step="0.1" min="0" max="${Math.min(r.ph_u1, Math.max(0, r.diff))}" value="${r.suggest}" data-dblg="${r.id}" style="width:70px"> g` : "–"}</td>
+      <td style="color:${col[r.state]}">${esc(r.why)}</td></tr>`).join("")}</table></div>
+    <div style="margin-top:8px"><button type="button" class="primary" onclick="dblFix(this)">Angehakte zurückbuchen</button>
+    <span class="muted small" id="dbl-st"></span></div>`;
+}
+async function dblFix(btn) {
+  const items = [...document.querySelectorAll("[data-dbl]:checked")].map(c => ({id: +c.dataset.dbl, grams: +document.querySelector(`[data-dblg="${c.dataset.dbl}"]`).value}))
+    .filter(x => x.grams > 0);
+  if (!items.length) return PH.toast("Nichts angehakt", true);
+  const sum = items.reduce((a, x) => a + x.grams, 0);
+  if (!confirm(`${items.length} Spule(n), zusammen ${sum.toFixed(1)} g, in Spoolman zurückbuchen?\nJede Spule geht nur einmal.`)) return;
+  btn.disabled = true;
+  try {
+    const r = await api("/api/lager/double-booking", "POST", {items});
+    if (r.error) { btn.disabled = false; return; }
+    const bad = r.results.filter(x => !x.ok);
+    PH.toast(`${r.fixed.toFixed(1)} g zurückgebucht ✓` + (bad.length ? ` – ${bad.length} nicht möglich` : ""), !!bad.length);
+    dblOpen();
+  } catch (e) { PH.toast(e.message, true); btn.disabled = false; }
 }
 async function api(url, method, body) {
   const r = await (await fetch(url, {method, headers: {"Content-Type": "application/json"}, body: body ? JSON.stringify(body) : undefined})).json();

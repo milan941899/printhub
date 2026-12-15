@@ -780,6 +780,79 @@ def _nfc_link(sid, uid):
     return r
 
 
+# ---------- Doppelte Buchungen (U1-Spoolman-Integration + PrintHub) finden und zurückbuchen ----------
+def _double_check():
+    """Je Spule, die im Klipper-Drucker (U1) war: Spoolman-Verbrauch gegen das, was PrintHub selbst gebucht hat.
+    Was Spoolman mehr zeigt, kommt (ohne Handkorrekturen) vom Drucker selbst. Vorschlag: höchstens so viel zurück,
+    wie PrintHub für U1-Drucke gebucht hat, und nie mehr als der Unterschied."""
+    kl = {p.name for p in printers.values() if p.type == "moonraker"}
+    booked = history.booked_by_spool()
+    done = store.data.get("dbl_fix") or {}
+    r = spoolman.s.get(spoolman._api("/spool"), params={"allow_archived": "true"}, timeout=spoolman.timeout)
+    r.raise_for_status()
+    rows = []
+    for sp in r.json():
+        b = booked.get(sp["id"])
+        if not b:
+            continue
+        u1 = round(sum(g for n, g in b["by"].items() if n in kl), 1)
+        if u1 < 0.5:
+            continue
+        used = round(sp.get("used_weight") or 0, 1)
+        diff = round(used - b["total"], 1)
+        sug = round(max(0.0, min(u1, diff)), 1)
+        if str(sp["id"]) in done:
+            state, why = "done", f"schon korrigiert ({done[str(sp['id'])]['g']:.1f} g)"
+        elif sug < 1:
+            state, why = "ok", "keine Doppelbuchung zu sehen"
+        elif abs(diff - u1) <= max(3.0, u1 * 0.15):
+            state, why = "double", "Unterschied passt zu den U1-Drucken – doppelt gebucht"
+        elif diff > u1:
+            state, why = "unclear", "Spoolman zeigt mehr als doppelt – evtl. beim Anlegen schon angebrochen"
+        else:
+            state, why = "unclear", "nur teilweise doppelt – evtl. bucht der U1 nicht jeden Druck"
+        fil = sp.get("filament") or {}
+        rows.append({"id": sp["id"], "name": " ".join(x for x in ((fil.get("vendor") or {}).get("name"), fil.get("name")) if x),
+                     "color": "#" + (fil.get("color_hex") or "888888").lstrip("#")[:6], "archived": bool(sp.get("archived")),
+                     "used": used, "ph_total": round(b["total"], 1), "ph_u1": u1, "diff": diff, "suggest": sug,
+                     "remaining": sp.get("remaining_weight"), "state": state, "why": why})
+    rows.sort(key=lambda x: ({"double": 0, "unclear": 1, "ok": 2, "done": 3}[x["state"]], -x["suggest"]))
+    return {"rows": rows, "printers": sorted(kl), "sum": round(sum(x["suggest"] for x in rows if x["state"] == "double"), 1)}
+
+
+def _double_fix(items):
+    """Gewählte Spulen: used_weight in Spoolman um die Gramm senken (nur einmal je Spule)."""
+    chk = {x["id"]: x for x in _double_check()["rows"]}
+    done = store.data.setdefault("dbl_fix", {})
+    out = []
+    for it in items:
+        sid, g = int(it["id"]), round(float(it["grams"]), 1)
+        x = chk.get(sid)
+        if not x or str(sid) in done or g <= 0 or g > x["ph_u1"] + 0.1 or g > max(0.0, x["diff"]) + 0.1:
+            out.append({"id": sid, "ok": False, "error": "nicht möglich (schon korrigiert oder mehr als der Unterschied)"})
+            continue
+        raw = spoolman.spool_raw(sid)
+        new = round(max(0.0, (raw.get("used_weight") or 0) - g), 2)
+        spoolman.update_spool(sid, {"used_weight": new})
+        done[str(sid)] = {"g": g, "t": time.time(), "before": raw.get("used_weight")}
+        log.info("Doppelbuchung korrigiert: Spule #%s %.1f g zurück (verbraucht %.1f → %.1f g)", sid, g,
+                 raw.get("used_weight") or 0, new)
+        out.append({"id": sid, "ok": True, "grams": g})
+    with store.lock:
+        store._save()
+    return {"results": out, "fixed": round(sum(r.get("grams", 0) for r in out if r["ok"]), 1)}
+
+
+async def api_double_booking(request):
+    try:
+        if request.method == "POST":
+            b = await request.json()
+            return JSONResponse(await run_in_threadpool(_double_fix, b.get("items") or []))
+        return JSONResponse(await run_in_threadpool(_double_check))
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
 async def api_nfc_mark(request):
     sid = int(request.path_params["sid"])
     store.nfc_mark(sid, request.method == "POST")
@@ -6217,6 +6290,7 @@ app = Starlette(
         Route("/api/qr.svg", api_qr),
         Route("/api/labels", api_labels),
         Route("/api/nfc/{sid:int}", api_nfc_mark, methods=["POST", "DELETE"]),
+        Route("/api/lager/double-booking", api_double_booking, methods=["GET", "POST"]),
         Route("/api/progress", api_progress),
         Route("/manifest.webmanifest", manifest),
         WebSocketRoute("/websocket", mr_websocket),

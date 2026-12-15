@@ -178,6 +178,19 @@ class History:
             db.execute("UPDATE prints SET filament_cost=?, total_cost=? WHERE id=?",
                        (fc, round(sum(parts), 2) if parts else None, pid))
 
+    def booked_by_spool(self):
+        """Von PrintHub gebuchte Gramm je Spule: {spool: {"total": g, printer: g, …, "n": Anzahl, "first": Zeit}}."""
+        out = {}
+        with self._db() as db:
+            for r in db.execute("SELECT u.spool, u.grams, p.printer, p.time FROM usage u JOIN prints p ON p.id=u.print_id"
+                                " WHERE u.booked=1 AND u.spool IS NOT NULL AND u.grams > 0"):
+                d = out.setdefault(int(r[0]), {"total": 0.0, "n": 0, "first": r[3], "by": {}})
+                d["total"] += r[1]
+                d["n"] += 1
+                d["by"][r[2] or ""] = d["by"].get(r[2] or "", 0.0) + r[1]
+                d["first"] = min(d["first"], r[3])
+        return out
+
     def delete(self, pid):
         with self.lock, self._db() as db:
             db.execute("DELETE FROM usage WHERE print_id=?", (pid,))
