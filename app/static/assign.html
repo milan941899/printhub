@@ -41,6 +41,18 @@
 
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const spoolId = Number(new URLSearchParams(location.search).get("spool"));
+// Geöffnet von der PrintHub-App per NFC-Tag: Tag-Nummer gleich an der Spule speichern (card_uids) – dann erkennt
+// der U1 die Rolle am Kopf von selbst. Nummer danach aus der Adresse nehmen.
+(() => {
+  const q = new URLSearchParams(location.search), uid = q.get("uid");
+  if (!uid || !spoolId) return;
+  q.delete("uid"); history.replaceState(null, "", location.pathname + "?" + q.toString());
+  fetch(`/api/nfc/${spoolId}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({uid})})
+    .then(r => r.json()).then(r => {
+      if (r.warn) PH.toast(r.warn, true);
+      else if (r.link && r.link.removed_from && r.link.removed_from.length) PH.toast(`Tag von #${r.link.removed_from.join(", #")} auf diese Rolle umgehängt`);
+    }).catch(() => {});
+})();
 
 async function load() {
   const [spools, st] = await Promise.all([

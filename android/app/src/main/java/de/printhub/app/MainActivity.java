@@ -416,6 +416,9 @@ public class MainActivity extends Activity {
         }
         if (a.equals(NfcAdapter.ACTION_NDEF_DISCOVERED)) {
             String p = spoolPath(i);
+            byte[] tid = i.getByteArrayExtra(NfcAdapter.EXTRA_ID);
+            if (p != null && tid != null && tid.length > 0)
+                p += "&uid=" + hex(tid).replace(":", "").toUpperCase(Locale.ROOT);   // Tag-Nummer → PrintHub verknüpft sie
             if (p != null) { open(p); return true; }
             toast("Kein PrintHub-Tag");
             if (cold) start();
