@@ -6183,7 +6183,6 @@ async def api_camera_stream(request):
     return StreamingResponse(it, media_type=ctype, headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
-@contextlib.asynccontextmanager
 def _plan_supply_loop():
     """Kurz vor einem geplanten Start (≤ 45 min) prüfen, ob die Rollen in den Köpfen noch reichen – sie können seit dem
     Senden gewechselt oder durch andere Drucke leerer geworden sein. Einmal je Auftrag melden."""
@@ -6232,6 +6231,7 @@ def _plan_supply_loop():
             log.debug("Prüfung vor geplantem Start: %s", e)
 
 
+@contextlib.asynccontextmanager
 async def lifespan(app):
     for p in printers.values():
         if p.shelly:

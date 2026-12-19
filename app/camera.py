@@ -200,21 +200,25 @@ class SnapshotCamera:
 
     def webrtc_url(self):
         """WebRTC-Adresse von camera-streamer (Snapmaker U1: /webcam/webrtc) – zwischengespeichert."""
-        if getattr(self, "_webrtc", False) is not False:
+        # „keine WebRTC-Kamera“ nur 2 min merken: startet der Drucker gerade seine Dienste neu (z. B. nach einer
+        # Änderung in Firmware Config), ist die Webcam-Liste kurz leer – sonst bliebe die Großansicht bis zum
+        # Neustart von PrintHub bei Einzelbildern.
+        if getattr(self, "_webrtc", False) is not False and (self._webrtc or time.time() < self._webrtc_retry):
             return self._webrtc
         try:
             c = next((c for c in self._cams() if "webrtc" in (c.get("service") or "") and c.get("stream_url")), None)
             self._webrtc = urljoin(self.web_base + "/", c["stream_url"]) if c else None
         except Exception:
             return None
+        self._webrtc_retry = time.time() + 120
         return self._webrtc
 
     def stream_url(self):
         """MJPEG-Stream der Kamera – None, wenn keiner da ist.
         Snapmaker U1 meldet „webrtc-camerastreamer“ (/webcam/webrtc); camera-streamer liefert daneben aber auch
         MJPEG unter /webcam/stream. Kandidaten werden einmal geprüft (Content-Type multipart) und gemerkt."""
-        if getattr(self, "_stream", False) is not False:
-            return self._stream
+        if getattr(self, "_stream", False) is not False and (self._stream or time.time() < self._stream_retry):
+            return self._stream     # „kein Stream“ nur 2 min merken (Kamera kann beim Prüfen gerade neu gestartet sein)
         try:
             cand = []
             for c in self._cams():
@@ -237,6 +241,7 @@ class SnapshotCamera:
                             break
                 except Exception:
                     continue
+            self._stream_retry = time.time() + 120
         except Exception:
             self._looking = False                       # später erneut versuchen
             return None
