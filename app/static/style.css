@@ -1412,3 +1412,5 @@ body.psw-on .board:not(.ff) > .pblk.pcard { order:-1; }
 .ace-f input { width:80px; }
 #m-ace select { width:100%; }
 .qtag.ace { background:#f9731622; color:var(--hot); }
+
+.upd{text-align:center;padding:10px 12px 0}.upd .small-btn{margin-left:6px}.upd details{margin-top:6px;text-align:left;max-width:640px;margin-inline:auto}.upd ul{margin:4px 0 0 18px;padding:0}

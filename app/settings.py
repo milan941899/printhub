@@ -9,7 +9,7 @@ WEEKLY_LINES = ["prints", "time", "filament", "cost", "shop", "soon", "dry"]
 ALLOWED = {"notify_via": ["both", "ntfy", "telegram", "off"], "weekly_lines": WEEKLY_LINES, "notify_events": EVENTS, "photo_events": ["finish", "fail"], "notify_photo": PHOTO_EVENTS, "tg_events": EVENTS}
 NEW_IN_V2 = ["offline", "waiting", "plate", "power", "service", "maintenance"]   # neue Standard-Ereignisse
 HIDDEN = {"pin_hash", "pin_salt", "auth_secret"}   # nie an den Browser geben
-SECRET = {"bambuddy_key", "ntfy_token", "tg_token", "ai_key"}              # setzbar, aber nur als „gesetzt“ zurückgeben
+SECRET = {"bambuddy_key", "ntfy_token", "tg_token", "ai_key", "gh_token"}              # setzbar, aber nur als „gesetzt“ zurückgeben
 
 # Schlüssel: (Typ, Standardwert)
 SPEC = {
@@ -24,6 +24,8 @@ SPEC = {
     "notify_events": (list, DEFAULT_EVENTS),
     "notify_photo": (list, ["finish", "fail", "pause", "error", "plate", "first_layer"]),
     "notify_prio": (dict, {}),
+    "gh_token": (str, ""),                 # nur für Update-Hinweis bei privatem GitHub-Repo (nur Leserecht)
+    "update_url": (str, ""),               # Unraid-Docker-Seite; leer = http://<diese Adresse>/Docker
     "tg_token": (str, ""),                 # Telegram-Bot (von @BotFather)
     "tg_chat": (str, ""),                  # gekoppelter Chat (wird beim „Verbinden“ automatisch gesetzt)
     "tg_events": (list, DEFAULT_EVENTS),   # Meldungen, die (zusätzlich) an Telegram gehen             # Dringlichkeit je Meldung (1–5); fehlt = Standard aus notify.PRIO_DEFAULT

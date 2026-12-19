@@ -52,6 +52,7 @@
       <button type="button" onclick="pickSet(null)">— leer —</button><button type="button" onclick="pickClose()">Abbrechen</button></div>
   </div>
 </div>
+<div id="upd" class="upd small muted"></div>
 <footer>
   <span id="notify-state">Benachrichtigungen: –</span>
   <a class="small" href="/einstellungen">Einstellungen →</a>
@@ -1552,6 +1553,29 @@ setInterval(vis(() => {   // Temperaturen alle 10 s (Datensparmodus 30 s), Strom
 }), 10000);
 setTimeout(() => lastPrinters.forEach(p => loadExtras(p.id)), 800);
 setInterval(camTick, 700);
+// ---------- Update-Hinweis ganz unten (aktualisiert wird in Unraid) ----------
+async function loadUpdate(force) {
+  const el = document.getElementById("upd"); if (!el) return;
+  try {
+    const u = await (await fetch("/api/update" + (force ? "?force=1" : ""))).json();
+    const link = u.update_url || `${location.protocol}//${location.hostname}/Docker`;
+    const ago = u.built ? fmtAgo(Date.parse(u.built)) : "";
+    let h = `Version <b>${esc((u.current || "dev").split("-").pop())}</b>`;
+    if (u.available) {
+      const n = u.behind ? ` (${u.behind} Änderung${u.behind === 1 ? "" : "en"})` : "";
+      h += ` · <b style="color:var(--warn,#d97706)">Update verfügbar${n}</b>${ago ? " · gebaut " + ago : ""}
+        <a class="small-btn" href="${esc(link)}" target="_blank" rel="noopener">⬆ In Unraid aktualisieren</a>`;
+      if (u.changes && u.changes.length) h += `<details><summary>Was ist neu?</summary><ul>${u.changes.map(c => `<li>${esc(c)}</li>`).join("")}</ul></details>`;
+    } else if (u.error) h += ` · <span title="${esc(u.error)}">Update-Prüfung nicht möglich</span>`;
+    else if (u.latest) h += " · aktuell ✓";
+    h += ` <button class="small-btn" onclick="loadUpdate(true)" title="Jetzt bei GitHub nachsehen">↻</button>`;
+    el.innerHTML = h;
+  } catch {}
+}
+function fmtAgo(t) { const m = Math.round((Date.now() - t) / 60000);
+  return m < 1 ? "gerade eben" : m < 60 ? `vor ${m} min` : m < 1440 ? `vor ${Math.round(m / 60)} h` : `vor ${Math.round(m / 1440)} T`; }
+setTimeout(loadUpdate, 3000); setInterval(vis(() => loadUpdate()), 30 * 60000);
+
 setInterval(vis(() => loadSpools()), 30000);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;

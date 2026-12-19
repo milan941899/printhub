@@ -43,6 +43,7 @@ from . import aiscan          # KI-Etiketterkennung (Google Gemini, optional)
 from .orca_proxy import OrcaProxy
 from .orca_send import OrcaSend
 from . import orca_profiles
+from .selfupdate import SelfUpdate
 from .orca_profiles import OrcaProfiles
 from .orca_bambu import BambuInbox
 from concurrent.futures import ThreadPoolExecutor as _TPE
@@ -239,6 +240,7 @@ for _p in printers.values():
 kguard = KlipperGuard(printers, plate, power, notifier, store, nachtruhe, read_env, lambda: _plans(), lambda d: _plans_save(d),
                       lambda: _wcfg(), lambda *a: _qlog(*a))
 fwcheck = FwCheck(store, printers, notifier, settings)
+selfupdate = SelfUpdate(settings)
 power.pre_off = kguard.park          # U1: Bett vor dem Abschalten in Fotohöhe parken
 qcheck = QueueCheck(bambuddy, store, lambda: _spool_map(), lambda: settings.get("short_reserve_g") or 10,
                     lambda: (settings.get("rest_tip_max") or 0) if settings.get("rest_tip") else 0,
@@ -6171,6 +6173,12 @@ async def api_camera_webrtc_test(request):
     return JSONResponse(out)
 
 
+async def api_update(request):
+    """Gibt es ein neueres PrintHub-Image? (?force=1 fragt sofort bei GitHub nach)"""
+    st = await run_in_threadpool(selfupdate.get, request.query_params.get("force") == "1")
+    return JSONResponse({**st, "update_url": settings.get("update_url") or ""})
+
+
 async def api_camera_stream(request):
     """Videostream der Kamera durchreichen (Snapmaker U1/Klipper: wie in Fluidd), damit es auch über VPN geht."""
     p = printers.get(request.path_params.get("pid") or request.query_params.get("printer") or "")
@@ -6290,6 +6298,7 @@ app = Starlette(
         Route("/api/qr.svg", api_qr),
         Route("/api/labels", api_labels),
         Route("/api/nfc/{sid:int}", api_nfc_mark, methods=["POST", "DELETE"]),
+        Route("/api/update", api_update),
         Route("/api/lager/double-booking", api_double_booking, methods=["GET", "POST"]),
         Route("/api/progress", api_progress),
         Route("/manifest.webmanifest", manifest),
