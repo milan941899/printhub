@@ -6173,6 +6173,20 @@ async def api_camera_webrtc_test(request):
     return JSONResponse(out)
 
 
+async def api_board_layout(request):
+    """Anordnung der Startseite – auf dem Tower gespeichert, je Gerätetyp (desk = PC/Tablet, mobile = Handy)."""
+    dev = "mobile" if request.query_params.get("dev") == "mobile" else "desk"
+    if request.method == "PUT":
+        body = await request.json()
+        if not isinstance(body, dict) or len(json.dumps(body)) > 200_000:
+            return JSONResponse({"error": "ungültig"}, status_code=400)
+        with store.lock:
+            store.data.setdefault("board_layout", {})[dev] = body
+            store._save()
+        return JSONResponse({"ok": True})
+    return JSONResponse({"layout": (store.data.get("board_layout") or {}).get(dev)})
+
+
 async def api_update(request):
     """Gibt es ein neueres PrintHub-Image? (?force=1 fragt sofort bei GitHub nach)"""
     st = await run_in_threadpool(selfupdate.get, request.query_params.get("force") == "1")
@@ -6299,6 +6313,7 @@ app = Starlette(
         Route("/api/labels", api_labels),
         Route("/api/nfc/{sid:int}", api_nfc_mark, methods=["POST", "DELETE"]),
         Route("/api/update", api_update),
+        Route("/api/board-layout", api_board_layout, methods=["GET", "PUT"]),
         Route("/api/lager/double-booking", api_double_booking, methods=["GET", "POST"]),
         Route("/api/progress", api_progress),
         Route("/manifest.webmanifest", manifest),
