@@ -195,7 +195,9 @@
       for (const o of rects) if (o !== r && o.y >= r.y + r.h - 1 && o.x < r.x + r.w - 1 && o.x + o.w > r.x + 1) o.up += d;
     }
     for (const r of rects) r.y = Math.max(0, r.y - r.up);
-    rects.sort((a, b) => a.y - b.y || a.x - b.x);
+    // zuletzt verschobener Baustein zuerst platzieren: er bleibt, wo er losgelassen wurde, die anderen weichen aus
+    const tmax = Math.max(0, ...rects.map(r => r.it.pos.t || 0));
+    rects.sort((a, b) => ((b.it.pos.t || 0) === tmax && tmax) - ((a.it.pos.t || 0) === tmax && tmax) || a.y - b.y || a.x - b.x);
     const placed = [];
     for (const r of rects) {
       let y = r.y, moved = true;

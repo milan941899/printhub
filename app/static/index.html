@@ -1540,8 +1540,21 @@ PHUI.freeform(board, {items: ".pblk", handle: ".pgrip", resize: ".prz",
   }});
 PHUI.freeform(board, {items: ".blk", handle: ".bgrip", resize: ".brz", minW: 60, minH: 40,
   set: (el, pos, resized) => {
-    const pid = el.closest(".pcard").dataset.pid, L = bl(pid);
-    L.pos[el.dataset.b] = pos; cardW[pid + ":temps"] = 0;
+    const pid = el.closest(".pcard").dataset.pid, L = bl(pid), k = el.dataset.b, old = L.pos[k];
+    // Anzeige → gespeicherte Lage: über Bausteinen mit eigener Höhe (Fortschritt), die gerade kleiner sind als gespeichert,
+    // rückt die Anzeige alles nach oben – beim Speichern wieder dazurechnen, sonst springt der Baustein beim Loslassen
+    if (!resized) for (const a of el.parentNode.children) {
+      const q = L.pos[a.dataset.b];
+      if (a === el || !q || !(a.dataset.b === "progress" || a.dataset.b === "maint" || a.classList.contains("colb"))) continue;
+      const d = q.h - a.offsetHeight;
+      if (d > 0 && pos.y >= q.y + a.offsetHeight - 1 && pos.x < q.x + q.w && pos.x + pos.w > q.x) pos = {...pos, y: pos.y + Math.round(d)};
+    }
+    // auf einen etwa gleich großen Baustein fallen gelassen → Plätze tauschen
+    const cx = pos.x + pos.w / 2, cy = pos.y + pos.h / 2;
+    const hit = !resized && old && Object.entries(L.pos).find(([o, q]) => o !== k && cx > q.x && cx < q.x + q.w && cy > q.y && cy < q.y + q.h
+      && Math.abs(q.w - pos.w) < pos.w * 0.3 && Math.abs(q.h - pos.h) < pos.h * 0.4);
+    if (hit) { L.pos[hit[0]] = {...hit[1], x: old.x, y: old.y}; pos = {...pos, x: hit[1].x, y: hit[1].y}; }
+    L.pos[k] = {...pos, t: Date.now()}; cardW[pid + ":temps"] = 0;
     saveLayout(); refresh(true);
   }});
 // Bausteine in der Druckerkarte (Raster, z. B. am Handy)
