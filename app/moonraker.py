@@ -754,6 +754,11 @@ class MoonrakerPrinter(BasePrinter):
         M73 kommt nur in ganzen Prozent – zwischen zwei Schritten läuft die Restzeit mit der Uhr weiter."""
         pd = ps.get("print_duration") or 0
         pr = self._prep
+        if pr["pd"] is None and pr.get("late"):
+            # Beginn verpasst (PrintHub mitten im Druck neu gestartet): Vorbereitung grob schätzen, sonst bliebe die
+            # Restzeit bis zum Ende auf der ganzen Slicer-Zeit stehen
+            pr["pd"], pr["p"] = min(pd * 0.5, 480.0), 0.0
+            self._tstep = (t, pd, ps.get("filename"))
         if pr["pd"] is None:
             return est                                  # noch in der Vorbereitung
         tc = getattr(self, "_tstep", None)
