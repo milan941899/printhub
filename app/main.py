@@ -3591,6 +3591,7 @@ def _orca_plan_utc(plan, secs):
 
 
 bambu_inbox.plan_utc = _orca_plan_utc
+bambu_inbox.guard_on = lambda: nachtruhe.running()   # läuft der Druckwächter, startet er jeden Auftrag (wie beim virtuellen Drucker)
 
 
 async def bambu_host(request):

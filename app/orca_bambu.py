@@ -220,9 +220,12 @@ class BambuInbox:
         when = self.plan_utc(body.get("plan") or {}, job.get("seconds")) if self.plan_utc else None
         if when:
             q["scheduled_time"] = when
+        guard = getattr(self, "guard_on", None)
+        if when or (guard and guard()):
+            q["manual_start"] = True        # Druckwächter startet (Druckfenster, Einschalten, Licht, Plattenprüfung)
         res = self.bb.queue_add(q)
-        log.info("[%s] %s an Bambuddy übergeben (Warteschlange #%s, AMS %s, Leveling %s, Flow %s, Zeitraffer %s%s)",
-                 p.id, e["fn"], res.get("id"), ams, q["bed_levelling"], q["flow_cali"], q["timelapse"],
+        log.info("[%s] %s an Bambuddy übergeben (Warteschlange #%s, %s, AMS %s, Leveling %s, Flow %s, Zeitraffer %s%s)",
+                 p.id, e["fn"], res.get("id"), "über Druckwächter" if q["manual_start"] else "Sofortstart", ams, q["bed_levelling"], q["flow_cali"], q["timelapse"],
                  f", Start {when}" if when else "")
         if body.get("printer"):
             self.store.data.setdefault("orca_prefs", {})[p.id] = prefs
