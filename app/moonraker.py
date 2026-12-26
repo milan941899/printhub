@@ -291,8 +291,9 @@ class MoonrakerPrinter(BasePrinter):
         self.last_state = state
         progress = self._progress(st, ps)
         if state == "paused" and prev is not None and prev != "paused":
-            self.notify("pause", "Druck pausiert ⏸", ps.get("filename", ""), "pause_button", "high",
-                        buttons=self.ctl_buttons())
+            why = self._pause_reason(st, ps)
+            self.notify("pause", "Druck pausiert ⏸", ps.get("filename", "") + (f"\nGrund: {why}" if why else ""),
+                        "pause_button", "high", buttons=self.ctl_buttons())
         if state == "error" and prev != "error":
             self.notify("error", "Druckerfehler ⚠", ps.get("message") or "Klipper meldet einen Fehler", "rotating_light", "urgent")
             self.note_job_error((ps.get("message") or "Klipper-Fehler")[:120])
@@ -980,9 +981,19 @@ class MoonrakerPrinter(BasePrinter):
                 out.append({"icon": info["icon"], "text": info["text"], "sec": int(t1 - t0)})
         return out
 
+    @staticmethod
+    def _pause_reason(st, ps):
+        """Grund einer Pause, wie die Firmware ihn meldet (z. B. U1: „detect filament tangled!“)."""
+        for m in ((ps or {}).get("message"), (st.get("display_status") or {}).get("message")):
+            m = (m or "").strip()
+            if m:
+                return m[:120]
+        return ""
+
     def _stage(self, active, state, progress, temps, st):
         if state == "paused":
-            return {"code": -2, "icon": "⏸", "text": "Pausiert", "short": "Pausiert", "pause": True}
+            why = self._pause_reason(st, st.get("print_stats") or {})
+            return {"code": -2, "icon": "⏸", "text": f"Pausiert: {why[:52]}" if why else "Pausiert", "short": "Pausiert", "pause": True}
         info = u1_stage_info(self._stage_code(st, state, temps))
         if info:
             return info
