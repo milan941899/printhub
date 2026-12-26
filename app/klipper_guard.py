@@ -131,14 +131,36 @@ class KlipperGuard:
         self.meta[fn] = m
         return m
 
-    def _check(self, p, m):
+    def _head_map(self, p, fn):
+        """Filament → Kopf: aus dem PrintHub-Sendefenster, sonst die Auswahl am Touchscreen (U1 merkt sie in
+        print_task_config.extruder_map_table), sonst Filament n = Kopf n."""
+        import os
+        job = (self.store.data.get("orca_jobs") or {}).get(os.path.basename(fn or "")) if fn else None
+        if job and job.get("mapping"):
+            try:
+                return {int(k): int(v) for k, v in job["mapping"].items()}
+            except (TypeError, ValueError):
+                pass
+        try:
+            with p.lock:
+                t = (p.status_data.get("print_task_config") or {}).get("extruder_map_table")
+        except Exception:
+            t = None
+        if isinstance(t, list):
+            return {i: h for i, h in enumerate(t) if isinstance(h, int) and h >= 0}
+        return {}
+
+    def _check(self, p, m, fn=None):
         """Filament-Check je Kopf wie bei Bambuddy-Aufträgen (Material, Farbe, reicht die Spule?)."""
         if not m["tools"]:
             return None
         slots = {s["key"]: s for s in p.slots()}
+        hmap = self._head_map(p, fn)
         lines, worst = [], "ok"
         rank = {"ok": 0, "unknown": 1, "warn": 2, "bad": 3}
         for t in m["tools"]:
+            h = hmap.get(t["i"], t["i"])
+            t = {**t, "i": h if 0 <= h < getattr(p, "channels", 4) else t["i"]}
             key = f"T{t['i']}"
             s = slots.get(key)
             sid = self.store.get_slot(p.id, key)
@@ -204,7 +226,7 @@ class KlipperGuard:
                     it["ask_photo"] = bool(s.get("ask_photo"))
                     it["ask_text"] = s.get("ask_text") or ""
                 try:
-                    it["check"] = self._check(p, m)
+                    it["check"] = self._check(p, m, j.get("filename"))
                 except Exception as e:
                     it["check"] = {"state": "unknown", "lines": [], "text": f"Prüfung nicht möglich: {e}"}
                 pl = self.plans_get().get(qid) or {}
@@ -627,7 +649,7 @@ class KlipperGuard:
 
     def _filament_ok(self, p, s, job, name, jid, switched):
         """⛔ (falsches Material, Spule reicht nicht) → Rückfrage; ⚠ (Farbe weicht ab, nichts erkannt) → nur Log.
-        Annahme: Filament n im Slicer = Kopf n (Standard bei Snapmaker Orca)."""
+        Zuordnung Filament → Kopf: Sendefenster, sonst Touchscreen-Auswahl, sonst Filament n = Kopf n."""
         env = self._env()
         tries = int(float(env.get("PLATTE_VERSUCHE") or 3))
         wait_min = float(env.get("PLATTE_WARTE_MIN") or 5)
@@ -635,7 +657,7 @@ class KlipperGuard:
         while True:
             self.meta.pop(job["filename"], None)          # frisch lesen
             try:
-                chk = self._check(p, self.file_meta(p, job["filename"]))
+                chk = self._check(p, self.file_meta(p, job["filename"]), job["filename"])
             except Exception as e:
                 self._log(p, f"Filament-Check nicht möglich: {e}")
                 return True
