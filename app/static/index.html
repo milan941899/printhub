@@ -802,9 +802,11 @@ try {
 const LDEV = innerWidth >= 900 ? "desk" : "mobile";
 function layoutFix(l) {
   l.page ||= {order: [], span: {}, hidden: []}; l.blk ||= {}; l.collapsed ||= {};
-  if ((l.v || 0) < 2) {   // einmalig: Druckerkarten wieder ins Raster → Strom-/Filament-Kacheln nebeneinander
-    for (const k of Object.keys(l.blk)) delete l.blk[k].pos;
-    l.v = 2;
+  if ((l.v || 0) < 3) {   // einmalig: Druckerkarten wieder ins Raster → Strom-/Filament-Kacheln nebeneinander;
+    // alte feste Höhen gehören zur freien Anordnung und schneiden im Raster Inhalt ab (z. B. Lüfter unter der Düse)
+    for (const k of Object.keys(l.blk)) { delete l.blk[k].pos; l.blk[k].h = {}; }
+    delete l.tiles;      // Kachel-Auswahl zurück auf Standard (Leistung, Strom, Filament, Kosten)
+    l.v = 3;
   }
   return l;
 }
@@ -822,7 +824,7 @@ function saveLayout() {
     if (r && r.layout && r.layout.page) {
       layout = layoutFix(r.layout);
       try { localStorage.setItem("ph-board", JSON.stringify(layout)); } catch {}
-      if ((r.layout.v || 0) < 2) saveLayout();
+      if ((r.layout.v || 0) < 3) saveLayout();
       boardSig = ""; if (lastPrinters.length) { renderBoard(); refresh(true); }
     } else saveLayout();   // noch nichts auf dem Tower → Anordnung dieses Browsers hochladen
   } catch {}
@@ -859,7 +861,7 @@ function showBlk(pid, k) {
 }
 function resetBoard() {
   if (!confirm(`Übersicht für alle ${LDEV === "desk" ? "PCs und Tablets" : "Handys"} auf den Standard zurücksetzen (Raster)?`)) return;
-  layout = {page: {order: [], span: {}, hidden: []}, blk: {}, collapsed: layout.collapsed, tiles: layout.tiles, v: 2}; saveLayout(); renderBoard();
+  layout = {page: {order: [], span: {}, hidden: []}, blk: {}, collapsed: layout.collapsed, tiles: layout.tiles, v: 3}; saveLayout(); renderBoard();
   if (document.body.classList.contains("editing")) setTimeout(ensureFree, 50);
 }
 
